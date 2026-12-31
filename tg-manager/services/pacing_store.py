@@ -133,13 +133,19 @@ async def flush_events(pool, worker_id: str = "") -> int:
 
 
 async def pull_window(pool) -> int:
-    """Прочитать общее окно исходов (всех процессов) и отдать движку темпа."""
+    """Прочитать общее окно исходов (всех процессов) и отдать движку темпа.
+
+    Только за последние 6 часов: хвост таблицы живёт двое суток
+    (db_maintenance), и без отсечки флот, простоявший ночь, начинал утро
+    с темпом вчерашнего шторма. Состояние отдельных аккаунтов (их флуды,
+    паузы, выученные задержки) хранится отдельно — account_pacing_state."""
     from services.pacing_engine import SHARED_WINDOW, get_pacing_engine
 
     try:
         rows = await pool.fetch(
             """SELECT EXTRACT(EPOCH FROM created_at) AS ts, action_type, ok, flood, ban
                  FROM fleet_pacing_events
+                WHERE created_at > now() - INTERVAL '6 hours'
                 ORDER BY created_at DESC, id DESC
                 LIMIT $1""",
             SHARED_WINDOW)
