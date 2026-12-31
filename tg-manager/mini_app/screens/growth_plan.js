@@ -392,7 +392,8 @@ async function buildIntentPlan() {
       + num(p.n_accounts_selected) + ' из ' + num(p.n_accounts_available)
       + ' — остальные не подходят по доверию или без сессии.</div>';
   }
-  out.innerHTML = h + '</div>';
+  // История целей навигатора: цели из бота, статусы, сравнение стратегий.
+  out.innerHTML = h + '</div><button class="btn btn-o" onclick="import(\'/miniapp/intent_history.js\').then(m=>m.default())">📜 Все цели</button>';
 }
 
 // Карточка «Ресурсы в экосистеме» открытой цели. Жила в монолите, хотя

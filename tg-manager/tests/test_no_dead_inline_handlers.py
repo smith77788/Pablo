@@ -24,12 +24,13 @@ ROOT = Path(__file__).resolve().parent.parent
 APP = ROOT / "mini_app"
 
 # Встроенное в язык и в браузер — не повод искать определение в приложении.
+# import(...) — загрузка модуля по требованию, тоже часть языка.
 _BUILTIN = set(
     """if for while switch catch return typeof function new delete void await in of
     else do try throw case this Number String Boolean Array Object JSON Math Date
     RegExp Promise Set Map parseInt parseFloat encodeURIComponent decodeURIComponent
     isNaN alert confirm prompt event setTimeout clearTimeout setInterval fetch
-    requestAnimationFrame structuredClone""".split()
+    requestAnimationFrame structuredClone import""".split()
 )
 
 _HANDLER = re.compile(r'on(?:click|change|input|submit|keydown)\s*=\s*(["\'])([\s\S]{0,400}?)\1')
