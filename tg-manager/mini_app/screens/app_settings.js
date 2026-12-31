@@ -35,10 +35,10 @@ function pctRu(v) {
 // Возвращает true только если копирование реально произошло.
 async function copyToClipboard(text, okMsg, current) {
   if (current && !current()) return false;
-  const s = (text === null || text === undefined) ? '' : String(text);
+  const s = String(text ?? '');
   if (!s) { toast('⚠️ Нечего копировать'); return false; }
   try {
-    if (navigator.clipboard && navigator.clipboard.writeText) {
+    if (navigator.clipboard?.writeText) {
       await navigator.clipboard.writeText(s);
       if (current && !current()) return false;
       toast(okMsg || '📋 Скопировано');
@@ -46,19 +46,20 @@ async function copyToClipboard(text, okMsg, current) {
     }
   } catch(_) {}
   if (current && !current()) return false;
-  // Запасной путь для незащищённого контекста: скрытое поле + execCommand.
+  // Даже при исключении не оставляем приватный текст в скрытом поле.
+  let ta;
   try {
-    const ta = document.createElement('textarea');
+    ta = document.createElement('textarea');
     ta.value = s;
     ta.setAttribute('readonly', '');
     ta.style.cssText = 'position:fixed;top:-1000px;left:-1000px;opacity:0';
     document.body.appendChild(ta);
     ta.select();
     try { ta.setSelectionRange(0, s.length); } catch(_) {}
-    const ok = !!(document.execCommand && document.execCommand('copy'));
-    document.body.removeChild(ta);
-    if (ok) { toast(okMsg || '📋 Скопировано'); return true; }
-  } catch(_) {}
+    if (document.execCommand?.('copy')) { toast(okMsg || '📋 Скопировано'); return true; }
+  } catch(_) {} finally {
+    if (ta) { ta.value = ''; ta.remove(); }
+  }
   toast('⚠️ Буфер обмена недоступен — скопируйте текст вручную');
   return false;
 }

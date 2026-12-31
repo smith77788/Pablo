@@ -1,9 +1,14 @@
-"""Приватные вложения продавца: распознавание только при проверенном локальном пути.
+"""Приватные вложения продавца: голос распознаётся локально, фото — нет.
 
-Локальные распознаватели речи и изображений не подтверждены. Содержимое
-не скачивается ради модели, а вызывающие сервисы сохраняют прежний путь к
-человеку. Чистые правила сопоставления уже известного описания с прайсом
-сохраняются отдельно.
+Голосовое клиента — такая же реплика, как набранная: его распознаёт tinyasr
+прямо в контейнере (services/local_stt), звук наружу не уходит, сторонних
+провайдеров распознавания здесь нет и быть не должно
+(tests/test_sales_senses_private_boundary.py). Пока локального распознавателя
+нет (локальная среда, CI), файл не скачивается вовсе, а вызывающие сервисы
+сохраняют прежний путь к человеку.
+
+Локального зрения нет: фото не читается. Чистые правила сопоставления уже
+известного описания с прайсом сохраняются отдельно.
 """
 from __future__ import annotations
 
@@ -15,16 +20,37 @@ TEXT_MAX = 1500
 MATCH_MAX = 3
 SPEECH_UNAVAILABLE = ("Локальное распознавание речи недоступно; "
                       "внешняя передача запрещена.")
+SPEECH_FAILED = "Не разобрал запись."
+
+
+def speech_ready() -> bool:
+    """Есть ли локальный распознаватель. Дёшево, без запуска процесса."""
+    from services import local_stt
+    return local_stt.available()
 
 
 async def transcribe(data: bytes, filename: str, owner_id: int, *, timeout: float = 40.0) -> Optional[str]:
-    """Нет подтверждённого локального STT; не читать данные и не искать провайдера."""
-    return None
+    """Байты записи → текст, только локально. None — нет распознавателя или слов."""
+    from services import local_stt
+    if not data or not local_stt.available():
+        return None
+    text = await local_stt.recognize(data, max_seconds=VOICE_MAX_SEC)
+    return text[:TEXT_MAX] if text else None
 
 
 async def hear(http, token: str, owner_id: int, media: tuple, duration: int) -> Optional[str]:
-    """Не скачивать приватный файл для неподтверждённого распознавания."""
-    return None
+    """Голосовое, аудио или кружок клиента → текст. Без локального распознавателя,
+    дольше VOICE_MAX_SEC или не того вида — None, и файл даже не скачивается."""
+    kind, file_id, size = media
+    if kind not in VOICE_KINDS or not file_id or int(duration or 0) > VOICE_MAX_SEC:
+        return None
+    if not speech_ready():
+        return None
+    from services import sales_media
+    got = await sales_media.download(http, token, file_id, int(size or 0))
+    if not got:
+        return None
+    return await transcribe(got[0], got[1], int(owner_id))
 
 
 def match(description: str, products: list[dict]) -> list[dict]:

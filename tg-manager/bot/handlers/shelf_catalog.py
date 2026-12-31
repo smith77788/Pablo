@@ -24,8 +24,7 @@ ASK = ("📸 <b>Каталог по фото полки</b>\n\n"
        "Снимите полку, витрину или вешалку одним кадром и пришлите фото сюда. "
        "Я перечислю, что вижу, и заведу позиции в прайс <b>без цены</b> — "
        "продаваться они не будут, пока вы не назовёте цену.\n\n"
-       "Потом напишите цены текстом: «медовик 1500, эклеры 100». "
-       "Локальное распознавание речи сейчас недоступно.")
+       "Потом назовите цены голосом или напишите текстом: «медовик 1500, эклеры 100».")
 
 NO_SHOP = ("Сначала подключите менеджера продаж — тогда будет куда класть товары: /shop")
 
@@ -84,6 +83,32 @@ async def got_photo(message: Message, bot: Bot, state: FSMContext, pool=None) ->
                              reply_markup=terminal_kb())
 
 
+async def _heard_prices(message: Message, bot: Bot) -> str:
+    """Цены голосом: распознаются локально (services/local_stt). Не вышло —
+    ответ уже ушёл, а шаг цены остаётся открытым."""
+    from services.sales_senses import (SPEECH_FAILED, SPEECH_UNAVAILABLE, VOICE_MAX_SEC,
+                                       speech_ready, transcribe)
+    media = message.voice or message.audio
+    if not speech_ready():
+        await message.answer(SPEECH_UNAVAILABLE + " Напишите цены текстом: "
+                             "«медовик 1500, эклеры 100».", reply_markup=cancel_kb())
+        return ""
+    if int(getattr(media, "duration", 0) or 0) > VOICE_MAX_SEC:
+        await message.answer("Запись слишком длинная. Назовите цены короче или напишите текстом.",
+                             reply_markup=cancel_kb())
+        return ""
+    said = ""
+    try:
+        buf = await bot.download(media)
+        said = await transcribe(buf.read() if buf else b"", "prices", int(message.from_user.id)) or ""
+    except Exception:
+        log.warning("shelf_catalog: цены голосом не разобраны", exc_info=True)
+    if not said:
+        await message.answer(SPEECH_FAILED + " Назовите цены ещё раз или напишите текстом: "
+                             "«медовик 1500, эклеры 100».", reply_markup=cancel_kb())
+    return said.strip()
+
+
 @router.message(ShelfFSM.price, F.voice | F.audio | F.text)
 async def got_prices(message: Message, bot: Bot, state: FSMContext, pool=None) -> None:
     persona = await _persona(pool, message.from_user.id) if pool is not None else None
@@ -93,10 +118,9 @@ async def got_prices(message: Message, bot: Bot, state: FSMContext, pool=None) -
         return
     said = (message.text or "").strip()
     if message.voice or message.audio:
-        from services.sales_senses import SPEECH_UNAVAILABLE
-        await message.answer(SPEECH_UNAVAILABLE + " Напишите цены текстом: "
-                             "«медовик 1500, эклеры 100».", reply_markup=cancel_kb())
-        return
+        said = await _heard_prices(message, bot)
+        if not said:
+            return
     waiting = await sc.waiting(pool, int(persona["id"]))
     prices = sc.voice_prices(said, [w["name"] for w in waiting])
     done = await sc.apply_prices(pool, int(persona["id"]), prices)

@@ -599,7 +599,7 @@ async function openDigest() {
     if (!d.has_prev) h += `<div style="font-size:var(--fs-xs);color:var(--hint);margin-top:8px;opacity:.7">Тренды появятся со следующего отчёта.</div>`;
     h += '</div>';
     (d.sections||[]).forEach(sec=>{
-      const stats = (sec.stats||[]).map(_digStat).join('');
+      const stats = (sec.stats||[]).map((...a) => _digStat(...a)).join('');
       // Последний сбой приходит структурой: тип операции переводим здесь —
       // раньше в отчёт уходило сырое «mass_invite».
       const f = sec.fail;

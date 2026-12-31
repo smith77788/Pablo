@@ -87,7 +87,7 @@ def test_stat_row_is_tappable():
     assert 'class="chev"' in body          # видно, что это переход
     # Сам экран рисует строки через этот рендер, а не собственной вставкой.
     dig = re.search(r"async function openDigest\(\) \{(.*?)\n\}\n", HTML, re.S).group(1)
-    assert "map(_digStat)" in dig
+    assert "map((...a) => _digStat(...a))" in dig
 
 
 def test_governor_level_is_russian():

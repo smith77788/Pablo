@@ -19,7 +19,8 @@ def test_блок_печатает_медиану_и_оговорку_модул
     assert rs.human(37.0) in said, "медиана словами, а не в сырых минутах"
     assert "42" in said and "61.9" in said
     assert "флота" in said, "оговорку про то, чего мы не видим, несёт сам модуль"
-    assert "4 обращений остались без ответа" in said
+    assert "Обращений вне медианы: 4" in said
+    assert "остались без ответа дольше" not in said
 
 
 def test_считать_не_по_чему_значит_молчать():
@@ -52,3 +53,15 @@ def test_отчёт_недели_зовёт_мерку_и_переживает_�
     assert "_rs.measure(pool, owner_id)" in body
     assert "log.debug" in body, "сбой мерки не отменяет отчёт"
     assert "speed=speed" in body
+
+
+
+def test_weekly_report_distinguishes_waiting_and_already_answered_late():
+    stat = {**_STAT, "waiting_within_limit": 1, "waiting_overdue": 1,
+            "late_answered": 2, "waiting_age_unknown": 0}
+    said = wr.format_report({"headline": "Итоги"}, speed=stat)
+    assert "ещё ждут ответа до 48 ч: 1" in said
+    assert "без ответа более 48 ч: 1" in said
+    assert "ответ уже получен позже 48 ч: 2" in said
+    assert "давность ожидания неизвестна" not in said
+    assert "4 обращений остались без ответа" not in said

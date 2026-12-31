@@ -1,6 +1,6 @@
 {
  "comment": "Бюджет размера мини-аппа по слоям, байты gzip (deploy/scripts/miniapp_layer_budget.py). index_html только уменьшается (--shrink-baseline). Рост модуля — правка его строки в том же коммите; новый модуль — --add, не больше new_module_max. total — потолок суммы слоёв: поднятие потолка модуля сверх него требует явно поднять и total. Первое открытие сторожит tests/test_miniapp_lazy.py отдельно.",
- "index_html": 246470,
+ "index_html": 246374,
  "module_headroom": 1024,
  "new_module_max": 49152,
  "modules": {
@@ -26,8 +26,17 @@
   "screens/app_mesh_intel.js": 22622,
   "screens/app_operations.js": 21800,
   "screens/app_presence.js": 22413,
+<<<<<<< HEAD
   "screens/app_settings.js": 21095,
+=======
+<<<<<<< HEAD
+  "screens/app_settings.js": 20369,
+>>>>>>> origin/claude/op-retarget-tz05
   "screens/app_shell.js": 19146,
+=======
+  "screens/app_settings.js": 20063,
+  "screens/app_shell.js": 19200,
+>>>>>>> origin/claude/target-sets-tz05
   "screens/audience_per_bot.js": 2853,
   "screens/bot_automation.js": 4329,
   "screens/bot_detail.js": 15648,
@@ -104,7 +113,7 @@
   "screens/op_cleanup.js": 9045,
   "screens/op_detail_kit.js": 6528,
   "screens/op_live_bar.js": 2126,
-  "screens/op_log_outcomes.js": 1950,
+  "screens/op_log_outcomes.js": 2300,
   "screens/osint_search.js": 3680,
   "screens/owner_telegram.js": 4376,
   "screens/pace_guard.js": 4030,
@@ -145,5 +154,5 @@
   "screens/widgets.js": 7779,
   "screens/workflow_map.js": 4567
  },
- "total": 1309732
+ "total": 1308770
 }
