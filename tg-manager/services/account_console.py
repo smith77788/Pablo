@@ -383,7 +383,7 @@ async def get_history(session_string: str, acc: dict | None, peer: int | str,
         await _unclaim(_acc_id)
 
 
-def _status_label(status: Any) -> str | None:
+def _status_label(status: Any, zone=None) -> str | None:
     """Был(а) в сети — по-русски, без английских имён классов Telethon."""
     if status is None:
         return None
@@ -392,7 +392,13 @@ def _status_label(status: Any) -> str | None:
         return "в сети"
     if name == "UserStatusOffline":
         when = getattr(status, "was_online", None)
-        return f"был(а) {when.strftime('%d.%m.%Y %H:%M')} UTC" if when else "не в сети"
+        if not when:
+            return "не в сети"
+        # Время в поясе владельца (services/owner_time); без пояса — UTC с пометкой.
+        if zone is None:
+            return f"был(а) {when.strftime('%d.%m.%Y %H:%M')} UTC"
+        from services.owner_time import fmt_local
+        return f"был(а) {fmt_local(when, zone)}"
     return {"UserStatusRecently": "был(а) недавно",
             "UserStatusLastWeek": "был(а) на этой неделе",
             "UserStatusLastMonth": "был(а) в этом месяце",
@@ -401,7 +407,7 @@ def _status_label(status: Any) -> str | None:
 
 async def profile_via_client(client, user_id: int, access_hash: int | None = None,
                              deep: dict | None = None,
-                             username: str | None = None) -> dict[str, Any]:
+                             username: str | None = None, zone=None) -> dict[str, Any]:
     """Профиль человека уже подключённым клиентом (без захвата и коннекта).
 
     Тело `get_user_profile`. Отдельно — для аккаунта, который держит ЖИВОЕ
@@ -454,7 +460,7 @@ async def profile_via_client(client, user_id: int, access_hash: int | None = Non
         "deleted": bool(getattr(user, "deleted", False)),
         "mutual_contact": bool(getattr(user, "mutual_contact", False)),
         "common_chats": getattr(fu, "common_chats_count", None),
-        "status": _status_label(getattr(user, "status", None)),
+        "status": _status_label(getattr(user, "status", None), zone),
     }}
 
 
@@ -484,7 +490,11 @@ async def get_user_profile(session_string: str, acc: dict | None, user_id: int,
     try:
         client = _make_client(session_string, acc)
         await asyncio.wait_for(client.connect(), timeout=_CONNECT_TIMEOUT)
-        return await profile_via_client(client, user_id, access_hash, deep, username)
+        zone = None
+        if pool is not None and (acc or {}).get("owner_id"):
+            from services.owner_time import owner_zone
+            zone = await owner_zone(pool, int(acc["owner_id"]))
+        return await profile_via_client(client, user_id, access_hash, deep, username, zone)
     except Exception as exc:
         code, human = await note_error(pool, acc, exc)
         log.warning("account_console.get_user_profile acc=%s: %s",

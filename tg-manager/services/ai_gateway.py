@@ -404,6 +404,14 @@ async def chat(messages: list[dict], *, task: str = TASK_CUSTOMER,
     # вернуть, но ограничь постов количество в 50 символов». Ферма берёт только
     # бесплатных провайдеров и только в своей дневной доле (llm_share.refusal
     # для FARM: платный — никогда, неучтённый провайдер или сбой учёта — отказ).
+    # Запросы фермы идут ровным шагом через весь день (llm_share.farm_pace_refusal):
+    # раньше сотня за минуты ставила бесплатные модели на паузу.
+    if share == llm_share.FARM:
+        from services import ai_providers
+        paced = llm_share.farm_pace_refusal(
+            [p.name for p in ai_providers.configured_providers()])
+        if paced:
+            return AiReply(errors=[f"ферма: {paced}"])
     started = time.monotonic()
     reply = AiReply()
     allowed, info = await check_limit(owner_id, task)

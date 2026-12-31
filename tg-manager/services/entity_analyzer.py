@@ -1724,14 +1724,17 @@ def format_content(data: dict) -> str:
     hd = data.get("hour_dist", {})
     ph = data.get("peak_hour")
     if hd and ph is not None:
-        lines.append(f"\n⏰ Пик активности: <b>{ph:02d}:00 UTC</b>")
+        # Часы в базе — UTC; владелец читает их по своим часам (owner_time).
+        from services import owner_time as _ot
+        lines.append(f"\n⏰ Пик активности: <b>{_ot.hour_label(ph)}</b>")
         # Build mini chart for top 6 hours
         top_hours = sorted(hd.items(), key=lambda x: x[1], reverse=True)[:6]
         max_h = top_hours[0][1] if top_hours else 1
-        lines.append("<b>Часы публикаций (UTC):</b>")
-        for h, c in sorted(top_hours, key=lambda x: x[0]):
+        lines.append("<b>Часы публикаций"
+                     + ("" if _ot.zone_is_known() else " (UTC)") + ":</b>")
+        for h, c in sorted(top_hours, key=lambda x: int(x[0])):
             bar = _bar(c, max_h, 5)
-            lines.append(f"  {h:02d}:00 {bar} ({c})")
+            lines.append(f"  {_ot.hour_label(int(h)).replace(' UTC', '')} {bar} ({c})")
 
     # Top posts
     tp = data.get("top_posts", [])

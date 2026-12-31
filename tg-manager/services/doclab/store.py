@@ -339,7 +339,7 @@ async def settle(pool: Any, owner: int, pid: int) -> dict[str, int]:
                 err = str(e)
             except Exception:                 # один странный материал не закрывает доступ ко всему проекту
                 # Do not log the traceback: parser exceptions may include document cells.
-                log.error("doclab: материал %s не обработан", v["material_id"])
+                log.error("doclab: материал не обработан")
                 err = "Материал не удалось обработать. Остальные материалы это не затронуло"
             async with pool.acquire() as conn, conn.transaction():
                 await _project(conn, owner, pid, lock=True)
