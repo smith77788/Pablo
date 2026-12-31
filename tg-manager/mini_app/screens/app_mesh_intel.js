@@ -1456,6 +1456,8 @@ function clRender() {
     + plural(c.bots, 'бот', 'бота', 'ботов') + ' · ' + num(c.people) + ' '
     + plural(c.people, 'человек', 'человека', 'человек')
     + (c.declared ? '' : ' · имени нет в списке — похоже на опечатку') + '</div></div>'
+    + '<button class="btn" style="padding:5px 10px;font-size:var(--fs-sm)" onclick="clRename('
+    + JSON.stringify(c.name) + ',' + Number(c.bots) + ')">Переименовать</button>'
     + '<button class="btn" style="padding:5px 10px;font-size:var(--fs-sm)" onclick="clDelete('
     + JSON.stringify(c.name) + ',' + Number(c.bots) + ')">Убрать</button></div>').join('');
 }
@@ -1479,6 +1481,30 @@ async function clCreate() {
     await clLoad();
   } catch(e) {
     clNote('⚠️ ' + errRu(e,'Не создался'), true);
+  }
+}
+
+// Переименование кластера: опечатку в имени раньше лечили «создать новое,
+// перевесить каждого бота руками, убрать старое», и до конца этой цепочки
+// сетевые рассылки по старому кластеру ботов уже не брали. Имя, которое
+// занято, — это слияние: его подтверждают отдельно.
+async function clRename(name, bots) {
+  const next = await askPrompt('Новое имя кластера «' + name + '»', {value: name});
+  const clean = (next || '').trim();
+  if (!clean || clean === name) return;
+  const exists = (((window._CL || {}).clusters) || []).some(c => c.name === clean);
+  if (exists && !await askConfirm('Кластер «' + clean + '» уже есть. Объединить с ним «'
+      + name + '»? ' + (bots ? 'Боты (' + bots + ') перейдут в «' + clean + '»'
+                             : 'Ботов в нём нет — уйдёт только имя')
+      + ', и два кластера станут одним. Разделить их обратно одной кнопкой будет нельзя.')) return;
+  try {
+    const r = await api('/api/miniapp/cluster/' + encodeURIComponent(name) + '/rename',
+      {method:'POST', body:JSON.stringify(exists ? {name: clean, merge: true} : {name: clean})});
+    clNote((r.merged ? '✅ Объединён с «' : '✅ Теперь «') + r.name + '» · ботов в нём: '
+      + Number(r.bots || 0), false);
+    await clLoad();
+  } catch(e) {
+    clNote('⚠️ ' + errRu(e,'Не переименовался'), true);
   }
 }
 

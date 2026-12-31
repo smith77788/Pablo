@@ -453,7 +453,8 @@ async def list_threads(pool, owner_id: int, *, only_waiting: bool = False,
                        source: str | None = None,
                        query: str | None = None,
                        intent: str | None = None,
-                       unknown: bool = False) -> dict:
+                       unknown: bool = False,
+                       snoozed_only: bool = False) -> dict:
     """Разговоры владельца из всех источников + счётчики для шапки."""
     uid = int(owner_id)
     fleet_q = _safe(pool,
@@ -537,6 +538,18 @@ async def list_threads(pool, owner_id: int, *, only_waiting: bool = False,
     # по всем разговорам владельца, поэтому смещение здесь — просто срез.
     picked = (by_longest_wait([t for t in all_threads if t["waiting"]]) if only_waiting
               else all_threads)
+    # Отложенные («вернусь к этому позже»): до срока они уходят из «ждут
+    # ответа» и не считаются горящими, но НЕ исчезают — срок пройдёт, и
+    # разговор вернётся сам. Вне вкладки ждущих список полный: решение
+    # временное, и прятать человека совсем нельзя.
+    from services import inbox_snooze as _snz
+    snoozed = await _snz.active(pool, uid)
+    if snoozed_only:
+        # Срез «отложенные»: без него отложенный разговор находился только
+        # пролистыванием всего ящика, то есть «отложил» значило «потерял».
+        picked = _snz.only_snoozed(picked, snoozed)
+    elif only_waiting and snoozed:
+        picked = _snz.hide_snoozed(picked, snoozed)
     # «Дольше суток» — срез внутри ждущих: у отвеченного разговора срок
     # ожидания не считается вовсе, поэтому вне вкладки ждущих отбора нет.
     if only_overday and only_waiting:
@@ -589,6 +602,14 @@ async def list_threads(pool, owner_id: int, *, only_waiting: bool = False,
         log.warning("unified_inbox: ночь собеседников не посчитана", exc_info=True)
         night = {}
     for t in threads:
+        # Отложенный разговор говорит об этом сам — и на вкладке «все», где он
+        # остаётся виден: иначе владелец решил бы, что человек забыт.
+        snz = snoozed.get(t["peer_user_id"])
+        if snz:
+            t["snoozed_until"] = snz["until_at"]
+            t["snoozed_words"] = _snz.until_words(snz["until_at"])
+            if snz["note"]:
+                t["snoozed_note"] = snz["note"]
         # Ключа нет вовсе, когда время человека ещё не набрали: экран тогда
         # не говорит о нём ничего, а не выдаёт «у него день» за знание.
         if t["peer_user_id"] in night:
@@ -597,6 +618,8 @@ async def list_threads(pool, owner_id: int, *, only_waiting: bool = False,
             enc = t.pop("last_text_enc")
             if enc:
                 t["last_text"] = _decrypt(enc)[:_PREVIEW]
+    _waiting_all = [t for t in all_threads if t["waiting"]]
+    _waiting_live = _snz.hide_snoozed(_waiting_all, snoozed) if snoozed else _waiting_all
     return {
         "threads": [_iso(t) for t in threads],
         "total": len(all_threads),
@@ -609,6 +632,9 @@ async def list_threads(pool, owner_id: int, *, only_waiting: bool = False,
         "query": needle,
         "intent": want,
         "unknown": no_card,
+        # Экран должен знать, что сервер отбирал именно отложенных: иначе
+        # чип остался бы нажатым над полным ящиком.
+        "snoozed_only": bool(snoozed_only),
         # Сколько разговоров ещё не стали клиентами — точное число по всему
         # ящику: чип без числа не зовёт нажать, а число по странице врёт.
         "no_card": len(without_card([x for x in all_threads if x["waiting"]]
@@ -617,9 +643,15 @@ async def list_threads(pool, owner_id: int, *, only_waiting: bool = False,
         "source_labels": dict(SOURCE_LABEL),
         "offset": off,
         "has_more": off + len(threads) < len(picked),
-        "waiting": sum(1 for t in all_threads if t["waiting"]),
+        # Ждущие и горящие — БЕЗ отложенных: значок не должен звать туда, куда
+        # владелец сам решил вернуться позже. Сколько именно отложено, экран
+        # говорит отдельной строкой, так что число не теряется.
+        "waiting": len(_waiting_live),
+        # Отложенных считаем разницей, а не наличием строки: срок мог пройти, и
+        # такой разговор снова ждёт ответа, а не отложен.
+        "snoozed": len(_waiting_all) - len(_waiting_live),
         # Точное число горящих: считаем по ВСЕМ разговорам, а не по странице.
-        "overday": len(overday_only([t for t in all_threads if t["waiting"]])),
+        "overday": len(overday_only(_waiting_live)),
         "overday_hours": OVERDAY_HOURS,
         "unread": sum(t["unread"] for t in all_threads),
     }
@@ -811,4 +843,9 @@ def _iso_v(v):
 
 
 def _iso(t: dict) -> dict:
-    return {**t, "last_at": _iso_v(t.get("last_at"))}
+    out = {**t, "last_at": _iso_v(t.get("last_at"))}
+    # Срок откладывания — тоже время: без этого в JSON уехал бы datetime, и
+    # ответ упал бы целиком вместо строки «вернётся завтра».
+    if "snoozed_until" in out:
+        out["snoozed_until"] = _iso_v(out["snoozed_until"])
+    return out

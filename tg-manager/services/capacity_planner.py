@@ -79,6 +79,32 @@ class CapacityPlan:
         return "\n".join(lines)
 
 
+def plan_words(plan: "CapacityPlan") -> str:
+    """План одной строкой по-русски — для мини-аппа.
+
+    `summary_text` отдаёт HTML для бота и называет тип операции машинным
+    словом («join»). Мини-аппу нужна строка в подтверждение: сколько займёт,
+    чем рискует и что с этим делать. Второго расчёта здесь нет — только
+    слова для уже посчитанного плана.
+    """
+    risk = {"low": "риск низкий", "medium": "риск средний",
+            "high": "риск высокий"}.get(plan.risk_level, "риск неизвестен")
+    if not plan.account_count:
+        return "активных аккаунтов нет — работать некому"
+    mins = int(round(plan.estimated_minutes))
+    if mins >= 60:
+        hours = plan.estimated_minutes / 60
+        when = f"около {hours:.1f} ч".replace(".", ",")
+    else:
+        when = f"около {max(1, mins)} мин"
+    parts = [f"займёт {when}", f"по {plan.items_per_account} на аккаунт", risk]
+    if plan.warnings:
+        parts.append("; ".join(plan.warnings).lower())
+    if plan.risk_level != "low" and plan.recommended_accounts > plan.account_count:
+        parts.append(f"безопаснее взять аккаунтов: {plan.recommended_accounts}")
+    return "; ".join(parts)
+
+
 async def plan_operation(
     pool: asyncpg.Pool,
     owner_id: int,

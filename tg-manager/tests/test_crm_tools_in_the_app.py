@@ -285,7 +285,7 @@ def test_zero_import_stops_at_the_bots_size_limit(monkeypatch):
 def test_the_crm_menu_opens_the_tools_module():
     menu = (APP / "screens/crm_clients.js").read_text(encoding="utf-8")
     assert "{value: 'tools', label: '🧰 Сводка, файлы, QR и сайт'}" in menu
-    assert "const m = await import('/miniapp/crm_tools.js'); v === 'zero' ? m.openZeroImport() : m.openCrmTools();" in menu
+    assert "const m = await import(new URL('crm_tools.js', document.baseURI)); v === 'zero' ? m.openZeroImport() : m.openCrmTools();" in menu
     # «Загрузить старые переписки» больше не отсылает в бот: файл выбирают здесь же.
     assert "Пришлите боту result.json" not in menu
 

@@ -202,6 +202,56 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Правило не сохранено. Повторите позже.", 503)
         return _json_resp({"ok": True, "rule": _rule(row)})
 
+    async def automation_update(request: web.Request) -> web.Response:
+        """Изменить правило: POST /api/miniapp/bot/{bot_id}/automation/{rule_id}.
+
+        Правило можно было завести, включить, выключить и удалить — но не
+        поправить. Опечатка в приветствии или не то ключевое слово лечились
+        «удалить и создать заново»: правило теряло свой номер, а при полном
+        потолке правил владелец сперва оставался без него совсем. Разбор
+        полей — той же дверью `validate_rule`, что и у создания, иначе
+        правка принимала бы не то, что принимает создание.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Войдите в приложение", 401)
+        bot_id, rule_id = _ids(request)
+        if bot_id is None or rule_id is None:
+            return _err("Неверный номер правила", 400)
+        try:
+            body = await request.json()
+        except (ValueError, TypeError):
+            return _err("Не удалось разобрать правило", 400)
+        try:
+            if not await _plan_ok(uid):
+                return _err(f"Автоматизация доступна с тарифа {MIN_PLAN.title()}", 403)
+            async with pool.acquire() as conn:
+                bot = await conn.fetchrow(_BOT_SQL, bot_id, uid)
+                if not bot:
+                    return _err("Бот не найден", 404)
+                funnel_ids = {int(r["id"]) for r in await conn.fetch(
+                    "SELECT id FROM funnels WHERE bot_id=$1", bot_id)}
+                fields, error = validate_rule(body, funnel_ids)
+                if error:
+                    return _err(error, 400)
+                row = await conn.fetchrow(
+                    "UPDATE automation_rules r SET name=$4, trigger_type=$5, "
+                    "trigger_value=$6, action_type=$7, action_value=$8 "
+                    "FROM managed_bots b "
+                    "WHERE r.id=$1 AND r.bot_id=$2 AND b.bot_id=r.bot_id "
+                    "AND b.added_by=$3 AND b.deleted_at IS NULL "
+                    "RETURNING r.id, r.name, r.trigger_type, r.trigger_value, "
+                    "r.action_type, r.action_value, r.is_active, r.created_at",
+                    rule_id, bot_id, uid, fields["name"], fields["trigger_type"],
+                    fields["trigger_value"], fields["action_type"],
+                    fields["action_value"])
+        except Exception:  # noqa: BLE001 — граница маршрута: ответ без подробностей базы
+            log.exception("bot_automation update uid=%s bot=%s rule=%s", uid, bot_id, rule_id)
+            return _err("Правило не сохранено. Повторите позже.", 503)
+        if not row:
+            return _err("Правило не найдено — возможно, оно удалено", 404)
+        return _json_resp({"ok": True, "rule": _rule(row)})
+
     async def automation_set_active(request: web.Request) -> web.Response:
         uid = _get_uid(request)
         if not uid:
@@ -252,5 +302,6 @@ def setup_routes(app: web.Application, pool) -> None:
 
     app.router.add_get("/api/miniapp/bot/{bot_id}/automation", automation_list)
     app.router.add_post("/api/miniapp/bot/{bot_id}/automation", automation_create)
+    app.router.add_post("/api/miniapp/bot/{bot_id}/automation/{rule_id}", automation_update)
     app.router.add_post("/api/miniapp/bot/{bot_id}/automation/{rule_id}/active", automation_set_active)
     app.router.add_delete("/api/miniapp/bot/{bot_id}/automation/{rule_id}", automation_delete)

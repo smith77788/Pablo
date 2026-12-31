@@ -205,6 +205,7 @@ GET /api/miniapp/bots/mass/preview
 GET /api/miniapp/broadcast/best_time
 GET /api/miniapp/broadcast/recipients
 GET /api/miniapp/broadcast/{bc_id}/analytics
+GET /api/miniapp/broadcast/{bc_id}/resend/preview
 GET /api/miniapp/broadcasts
 GET /api/miniapp/budget_radar
 GET /api/miniapp/campaign/chats
@@ -355,6 +356,7 @@ GET /api/miniapp/farm/jobs
 GET /api/miniapp/farm/meta
 GET /api/miniapp/farm/orders
 GET /api/miniapp/farm/orders/{oid}
+GET /api/miniapp/farm/posting
 GET /api/miniapp/farm/profiles
 GET /api/miniapp/farm/profiles/{pid}
 GET /api/miniapp/farm/resources
@@ -600,6 +602,7 @@ GET /api/miniapp/restrictions/dead
 GET /api/miniapp/restrictions/journal
 GET /api/miniapp/restrictions/journal/summary
 GET /api/miniapp/restrictions/problems
+GET /api/miniapp/sales/accounts
 GET /api/miniapp/sales/agent-deals
 GET /api/miniapp/sales/ai-journal
 GET /api/miniapp/sales/ai-quality
@@ -875,6 +878,7 @@ HEAD /api/miniapp/bots/mass/preview
 HEAD /api/miniapp/broadcast/best_time
 HEAD /api/miniapp/broadcast/recipients
 HEAD /api/miniapp/broadcast/{bc_id}/analytics
+HEAD /api/miniapp/broadcast/{bc_id}/resend/preview
 HEAD /api/miniapp/broadcasts
 HEAD /api/miniapp/budget_radar
 HEAD /api/miniapp/campaign/chats
@@ -1024,6 +1028,7 @@ HEAD /api/miniapp/farm/jobs
 HEAD /api/miniapp/farm/meta
 HEAD /api/miniapp/farm/orders
 HEAD /api/miniapp/farm/orders/{oid}
+HEAD /api/miniapp/farm/posting
 HEAD /api/miniapp/farm/profiles
 HEAD /api/miniapp/farm/profiles/{pid}
 HEAD /api/miniapp/farm/resources
@@ -1267,6 +1272,7 @@ HEAD /api/miniapp/restrictions/dead
 HEAD /api/miniapp/restrictions/journal
 HEAD /api/miniapp/restrictions/journal/summary
 HEAD /api/miniapp/restrictions/problems
+HEAD /api/miniapp/sales/accounts
 HEAD /api/miniapp/sales/agent-deals
 HEAD /api/miniapp/sales/ai-journal
 HEAD /api/miniapp/sales/ai-quality
@@ -1490,6 +1496,7 @@ POST /api/miniapp/accounts/check
 POST /api/miniapp/accounts/check_all
 POST /api/miniapp/accounts/keep_online
 POST /api/miniapp/accounts/mass
+POST /api/miniapp/accounts/mass/preview
 POST /api/miniapp/accounts/reset_cooled
 POST /api/miniapp/accounts/revive
 POST /api/miniapp/ad_intel/channel
@@ -1527,6 +1534,7 @@ POST /api/miniapp/bot/add
 POST /api/miniapp/bot/{bot_id}/audience/scan
 POST /api/miniapp/bot/{bot_id}/auto_reply
 POST /api/miniapp/bot/{bot_id}/automation
+POST /api/miniapp/bot/{bot_id}/automation/{rule_id}
 POST /api/miniapp/bot/{bot_id}/automation/{rule_id}/active
 POST /api/miniapp/bot/{bot_id}/avatar
 POST /api/miniapp/bot/{bot_id}/deeplink
@@ -1647,6 +1655,7 @@ POST /api/miniapp/channels/bulk_delete
 POST /api/miniapp/channels/bulk_edit
 POST /api/miniapp/channels/bulk_join
 POST /api/miniapp/channels/bulk_leave
+POST /api/miniapp/channels/bulk_membership/preview
 POST /api/miniapp/channels/bulk_post
 POST /api/miniapp/channels/description_plan
 POST /api/miniapp/channels/description_plan/{plan_id}/probe
@@ -1678,6 +1687,7 @@ POST /api/miniapp/cloud/folders/{folder_id}/delete
 POST /api/miniapp/cloud/set-paid
 POST /api/miniapp/cloud/upload
 POST /api/miniapp/cluster
+POST /api/miniapp/cluster/{name}/rename
 POST /api/miniapp/community/node
 POST /api/miniapp/community/node/{node_id}/channels
 POST /api/miniapp/community/node/{node_id}/liven
@@ -1701,6 +1711,7 @@ POST /api/miniapp/crm_connections
 POST /api/miniapp/crm_connections/{wh_id}
 POST /api/miniapp/crm_connections/{wh_id}/backfill
 POST /api/miniapp/crosspost/run
+POST /api/miniapp/deeplink/{link_id}
 POST /api/miniapp/devices/revoke
 POST /api/miniapp/direct_invites/compile
 POST /api/miniapp/direct_invites/run
@@ -1798,6 +1809,7 @@ POST /api/miniapp/global_presence/{plan_id}/series
 POST /api/miniapp/global_presence/{plan_id}/virtual_admin/retry
 POST /api/miniapp/global_search
 POST /api/miniapp/groups/announce
+POST /api/miniapp/groups/announce/preview
 POST /api/miniapp/groups/import_all
 POST /api/miniapp/growth
 POST /api/miniapp/growth/goal
@@ -1818,7 +1830,9 @@ POST /api/miniapp/inbox/{peer_user_id}/contact
 POST /api/miniapp/inbox/{peer_user_id}/opt_out
 POST /api/miniapp/inbox/{peer_user_id}/read
 POST /api/miniapp/inbox/{peer_user_id}/reply
+POST /api/miniapp/inbox/{peer_user_id}/snooze
 POST /api/miniapp/inbox/{peer_user_id}/telegram-compose
+POST /api/miniapp/inbox/{peer_user_id}/wake
 POST /api/miniapp/infra/copilot/snooze
 POST /api/miniapp/infra/pools/assign
 POST /api/miniapp/infra/pools/dissolve
@@ -1864,6 +1878,7 @@ POST /api/miniapp/invite/optout/remove
 POST /api/miniapp/invite/parse_file
 POST /api/miniapp/invite/parse_list
 POST /api/miniapp/keyword_watcher
+POST /api/miniapp/keyword_watcher/{watcher_id}/keywords
 POST /api/miniapp/keyword_watcher/{watcher_id}/status
 POST /api/miniapp/lead/{lead_id}/crm
 POST /api/miniapp/lead/{lead_id}/favorite
@@ -1872,6 +1887,7 @@ POST /api/miniapp/lead/{lead_id}/remind
 POST /api/miniapp/lead/{lead_id}/stage
 POST /api/miniapp/leads/manager
 POST /api/miniapp/leads/templates
+POST /api/miniapp/leads/templates/{tpl_id}
 POST /api/miniapp/leads/{lead_id}/crm
 POST /api/miniapp/leads/{lead_id}/favorite
 POST /api/miniapp/leads/{lead_id}/note
@@ -2200,6 +2216,7 @@ POST /api/miniapp/uch/segment/media
 POST /api/miniapp/uch/segment/message
 POST /api/miniapp/uch/segment/preview
 POST /api/miniapp/uch/segments/save
+POST /api/miniapp/uch/segments/{seg_id}/update
 POST /api/miniapp/uch/smart-tags/apply
 POST /api/miniapp/uch/smart-tags/rules
 POST /api/miniapp/uch/sync
@@ -2219,6 +2236,7 @@ POST /api/miniapp/vault/chat/{chat_id}/state
 POST /api/miniapp/vault/chat/{chat_id}/telegram-compose
 POST /api/miniapp/vault/settings
 POST /api/miniapp/views
+POST /api/miniapp/views/{view_id}/update
 POST /api/miniapp/vlayer/entity/{entity_type}/{entity_id}/purchased
 POST /api/miniapp/vlayer/entity/{entity_type}/{entity_id}/stage
 POST /api/miniapp/vlayer/rules
@@ -2241,6 +2259,7 @@ POST /api/miniapp/widgets/{wid}/delete
 POST /api/miniapp/widgets/{wid}/edit
 POST /api/miniapp/wishes/{wish_id}/status
 POST /api/miniapp/word_rules
+POST /api/miniapp/word_rules/{index}/move
 POST /api/miniapp/workflow/run/{run_id}/cancel
 POST /api/miniapp/workflow/run/{run_id}/retry
 POST /api/miniapp/workflow/{wf_id}/execute

@@ -3,6 +3,7 @@
  * «undefined», «NaN», «null» — то, что человек читает как поломку.
  */
 import { createRequire } from 'module';
+import { startStaticServer } from '../../deploy/scripts/_static_server.mjs';
 const require = createRequire(import.meta.url);
 // Найденный пакет импортируем по ПОЛНОМУ пути, а не по имени: require.resolve
 // видит пакет через NODE_PATH, а import('playwright') — нет (ESM NODE_PATH не
@@ -67,8 +68,11 @@ await page.addInitScript(() => {
 });
 const errors = [];
 page.on('pageerror', e => errors.push('PAGEERROR: ' + e.message));
-await page.goto('file://' + path.resolve(process.cwd(), 'mini_app/index.html'),
-                { waitUntil: 'load', timeout: 30000 });
+// Приложение открываем ПО HTTP: под file:// динамический `import()` отказывает
+// по CORS, и ленивые куски экранов не грузятся вовсе — замер по ним ничего не
+// значит. Боевой сервер тоже отдаёт приложение по HTTP.
+const site = await startStaticServer(path.resolve(process.cwd(), 'mini_app'));
+await page.goto(site.origin + '/index.html', { waitUntil: 'load', timeout: 30000 });
 await page.waitForTimeout(1500);
 
 // Экраны рисуются по требованию: вызываем каждый загрузчик, иначе мы меряем
@@ -115,3 +119,4 @@ for (const id of screens) {
 }
 console.log(JSON.stringify({ screens: screens.length, called, errors: errors.slice(0, 12), bad: bad.slice(0, 40) }, null, 1));
 await browser.close();
+await site.close();

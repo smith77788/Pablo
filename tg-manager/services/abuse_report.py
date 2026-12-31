@@ -137,14 +137,28 @@ _MATERIAL_RE = re.compile(r"(data:|base64,|;base64|\.(jpg|jpeg|png|mp4|webm|gif)
 
 
 def categories_public() -> list[dict]:
-    """Список категорий для UI: [{key, label, tg_reason}].
+    """Список категорий для UI: [{key, label, tg_reason, recipient, escalate}].
 
     tg_reason отдаётся, чтобы единый модуль Жалоб одной категорией подал и
     письмо (email-вектор), и in-app жалобу флотом (reporter_engine).
+
+    recipient и escalate — чтобы экран НЕ выдумывал ни адрес ручной подачи,
+    ни внеплатформенные органы: для CSAM это NCMEC и IWF, и в мини-аппе их
+    не было видно вовсе, хотя в боте черновик их называет. Адрес, которого
+    нет для категории, — это None, а не пустая строка «как будто есть».
     """
-    return [{"key": k, "label": v["label"],
-             "tg_reason": v.get("tg_reason", _DEFAULT_TG_REASON)}
-            for k, v in CATEGORIES.items()]
+    from services.report_channels import email_recipient
+    out = []
+    for k, v in CATEGORIES.items():
+        try:
+            recipient = email_recipient(k)
+        except ValueError:
+            recipient = None
+        out.append({"key": k, "label": v["label"],
+                    "tg_reason": v.get("tg_reason", _DEFAULT_TG_REASON),
+                    "recipient": recipient,
+                    "escalate": list(v.get("escalate") or [])})
+    return out
 
 
 def recipients_for(category: str) -> list[str]:

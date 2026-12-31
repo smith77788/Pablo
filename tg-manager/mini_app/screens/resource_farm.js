@@ -53,6 +53,48 @@ function _farmSummary(scope,active) {
   api('/api/miniapp/farm/summary',{editorScope:scope,editorActive:active}).catch(()=>false).then(sum=>{
     if(active()) { FARM_SUM=sum; txt('farm-summary',_farmOverview()); }
   });
+  _farmPosting(scope,active);
+}
+
+// Как идёт НАПОЛНЕНИЕ ресурсов: журнал постов фермы не читал ни один экран, и
+// «отлёживается» выглядело одинаково и когда посты идут, и когда их нет вовсе.
+// Пустой ресурс Telegram считает свежим — тогда вся отлёжка впустую.
+// GET /api/miniapp/farm/posting
+function _farmPosting(scope,active) {
+  api('/api/miniapp/farm/posting?days=' + (window._FARM_POST_DAYS || 7),
+      {editorScope:scope,editorActive:active})
+    .catch(()=>false)
+    .then(d=>{ if(active()) { window._FARM_POST=d; txt('farm-posting',_farmPostingHtml()); } });
+}
+
+function farmPostingDays(days) {
+  window._FARM_POST_DAYS = parseInt(days, 10) || 7;
+  txt('farm-posting', '<div role="status" class="field-note">Загрузка…</div>');
+  // Тот же сторож сеанса, что и у сводки: ответ на старый сеанс не рисуем.
+  _farmPosting(FARM_SCOPE, _farmView(FARM_READ, FARM_SCOPE));
+}
+
+function _farmPostingHtml() {
+  const d = window._FARM_POST;
+  if (d === false) return '<div class="field-note">Журнал наполнения недоступен — '
+    + 'это не «постов нет».</div>';
+  if (!d || d.ok !== true) return '';
+  const head = '<div class="sec">📝 Как идёт наполнение</div>'
+    + UI.segmented([{value:'7',label:'7 дней'},{value:'30',label:'30 дней'},
+                    {value:'90',label:'90 дней'}], String(d.days||7), 'farmPostingDays');
+  let h = head + '<div class="field-note">' + UI.esc(d.words || '') + '</div>';
+  if ((d.failures||[]).length) {
+    h += '<div class="lst">' + d.failures.map(f=>'<div class="row">'
+      + '<div class="row-ico">🔴</div><div class="row-body">'
+      + '<div class="row-name">' + UI.esc(f.title) + '</div>'
+      + '<div class="row-val">' + UI.esc(f.words) + '</div></div></div>').join('')
+      + '</div>';
+    if (d.failed_total > d.failures.length) {
+      h += '<div class="field-note">Показаны последние ' + UI.num(d.failures.length)
+        + ' из ' + UI.num(d.failed_total) + ' отказов.</div>';
+    }
+  }
+  return h + '<div class="field-note">' + UI.esc(d.note || '') + '</div>';
 }
 
 function _farmResume() {
@@ -152,7 +194,8 @@ function _farmOverview() {
 function _farmResources() {
   const h = '<div class="ui-block" style="display:flex;gap:6px;flex-wrap:wrap">' + UI.button('Готовность и причины', 'openResourceLifecycle') +
     UI.button('Лаборатория: черновики и варианты', 'openResourceLab') + '</div>' +
-    '<div id="farm-summary">' + _farmOverview() + '</div>' + _farmFilters();
+    '<div id="farm-summary">' + _farmOverview() + '</div>'
+    + '<div id="farm-posting"></div>' + _farmFilters();
   if (!FARM_LIST.length) return h + UI.empty(FARM_FILTER.kind || FARM_FILTER.status || FARM_FILTER.min_age || FARM_FILTER.q
     ? 'Нет подходящих ресурсов' : 'Ферма пуста. Откройте «Создание».');
   return h + '<button class="btn btn-s" type="button" onclick="farmAddPicked()">Сохранить в «Каналы и чаты»</button>' +

@@ -30,7 +30,8 @@ def test_отбор_чистый_и_берёт_только_незаведённ
 def test_список_отбирает_сервер_и_называет_число():
     i = SRC.index("async def list_threads(")
     body = SRC[i:SRC.index("async def _none(", i)]
-    assert "unknown: bool = False) -> dict:" in body
+    # Подпись растёт: срез отложенных добавил свой параметр после `unknown`.
+    assert "unknown: bool = False," in body
     assert "picked = without_card(picked)" in body, "отбор по всем разговорам, не по странице"
     assert '"unknown": no_card,' in body
     assert '"no_card": len(without_card(' in body, "число для чипа считает сервер"

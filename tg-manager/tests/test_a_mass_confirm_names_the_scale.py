@@ -73,9 +73,11 @@ def test_the_seo_apply_all_refuses_when_there_is_nothing():
     assert "SEO_SUG_N" in fn, (
         "отказ обязан различать «предложений нет вовсе» и «предложения есть, "
         "но применить их нечем» — иначе совет будет неверным")
-    # Оба числа берутся там, где список и построен, а не угадываются.
-    seo = js_function("openSeo")
-    assert "SEO_SUG_N = sug.length;" in seo
+    # Оба числа берутся там, где список и построен, а не угадываются. Экран
+    # SEO переехал из index.html в screens/app_bot_tools.js и листает списки
+    # страницами, поэтому проверяем сам код экрана, а не имя старой функции.
+    seo = (_ROOT / "mini_app" / "screens" / "app_bot_tools.js").read_text("utf-8")
+    assert "SEO_SUG_N = st.rows.suggestions.length;" in seo
     assert "SEO_APPLY_N = Number(d.apply_all_channels || 0);" in seo, (
         "число применимых каналов считает сервер — экран его не угадывает")
 

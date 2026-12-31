@@ -149,6 +149,36 @@ function fleetViewApply(kind, id) {
   fleetToolsRender(kind);
   _fxReload(kind);
 }
+// Вид можно переименовать или переписать текущим срезом. Раньше для этого
+// приходилось набирать ПРЕЖНЕЕ имя точь-в-точь (сохранение перетирает
+// одноимённый) — и рядом с «Мёртвые RU» заводился второй «Мёртвые ру».
+async function fleetViewEdit(kind, id) {
+  const v = (FLEET_VIEWS[kind] || []).find(x => x.id === id);
+  if (!v) return;
+  const what = await askChoice('Вид «' + v.name + '»', [
+    {value: 'rename', label: '✏️ Переименовать', sub: 'Срез останется прежним'},
+    {value: 'rewrite', label: '🔄 Переписать текущим срезом',
+     sub: 'Имя останется прежним, запомнится то, что на экране сейчас'},
+  ]);
+  if (!what) return;
+  let body = null;
+  if (what === 'rename') {
+    const name = await askPrompt('Новое название вида', {value: v.name});
+    if (!name || !name.trim() || name.trim() === v.name) return;
+    body = {name: name.trim()};
+  } else {
+    const st = _fxSortState(kind);
+    body = {params: Object.assign({}, FLEET_VIEW_IO[kind].get(), {sort: st.sort, dir: st.dir})};
+    if (!await askConfirm('Переписать вид «' + v.name + '» тем, что на экране сейчас? '
+        + 'Прежний срез не вернуть.')) return;
+  }
+  try {
+    const r = await api('/api/miniapp/views/' + id + '/update',
+                        {method: 'POST', body: JSON.stringify(body)});
+    toast(what === 'rename' ? '✏️ Теперь «' + r.name + '»' : '🔄 Вид «' + r.name + '» переписан');
+    fleetViewsLoad(kind);
+  } catch (e) { toast('⚠️ ' + errRu(e, 'Вид не изменён')); }
+}
 async function fleetViewDelete(kind, id) {
   const v = (FLEET_VIEWS[kind] || []).find(x => x.id === id);
   if (!v || !await askConfirm('Удалить вид «' + v.name + '»? Сами ресурсы не меняются.')) return;
@@ -209,7 +239,8 @@ function fleetToolsRender(kind) {
   const views = (FLEET_VIEWS[kind] || []).map(v => {
     const on = _fxViewIsActive(kind, v);
     return `<span class="lf-chip fx-view${on ? ' on' : ''}" data-view="${v.id}" role="button" tabindex="0" aria-pressed="${on}" onclick="fleetViewApply('${kind}',${v.id})">⭐ ${esc(v.name)}`
-    + `<span class="fx-view-x" role="button" aria-label="Удалить вид" onclick="event.stopPropagation();fleetViewDelete('${kind}',${v.id})">✕</span></span>`;
+    + `<span class="fx-view-x" role="button" tabindex="0" aria-label="Изменить вид ${esc(v.name)}" onclick="event.stopPropagation();fleetViewEdit('${kind}',${v.id})">✏️</span>`
+    + `<span class="fx-view-x" role="button" tabindex="0" aria-label="Удалить вид ${esc(v.name)}" onclick="event.stopPropagation();fleetViewDelete('${kind}',${v.id})">✕</span></span>`;
   }).join('');
   box.innerHTML = `<div class="fx-row">
       <label class="fx-sort"><span>Сортировка</span>

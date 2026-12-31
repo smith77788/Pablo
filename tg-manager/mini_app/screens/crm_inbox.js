@@ -111,8 +111,18 @@ function openInboxWaiting() { return openInbox(true); }
 // Срез «дольше суток» внутри ждущих. Отбор делает сервер по ВСЕМ разговорам,
 // а не по загруженной сотне: иначе «семеро горят» означало бы «семеро среди
 // первой сотни».
-var _ibOverday = false;
-function inboxOverday(on) { _ibOverday = !!on; return openInbox(true); }
+var _ibOverdayOnly = false;
+function inboxOverday(on) { _ibOverdayOnly = !!on; return openInbox(true); }
+
+// Срез отложенных. Без него отложенный разговор находился только
+// пролистыванием всего ящика: «отложил» значило «потерял из виду». Отбирает
+// СЕРВЕР по всему ящику, а не экран по загруженной сотне.
+var _ibSnoozedOnly = false;
+function inboxSnoozed(on) {
+  _ibSnoozedOnly = !!on;
+  if (_ibSnoozedOnly) { _ibOverdayOnly = false; _ibIntent = ''; }
+  return openInbox(_ibSnoozedOnly ? false : undefined);
+}
 
 async function openInbox(waiting) {
   _ibTpl = null;   // шаблоны могли поменять на своём экране
@@ -132,9 +142,13 @@ async function openInbox(waiting) {
   const body = document.getElementById('s-inbox-body');
   body.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
   try {
-    if (!waitingOnly) _ibOverday = false;   // вне ждущих срок ожидания не считается
+    if (!waitingOnly) _ibOverdayOnly = false;   // вне ждущих срок ожидания не считается
+    // Отложенные спрятаны из ждущих, поэтому срез живёт только на вкладке
+    // «все»: на вкладке ждущих он отобрал бы ноль и выглядел бы сломанным.
+    if (waitingOnly) _ibSnoozedOnly = false;
     const d = await api('/api/miniapp/inbox?' + (waitingOnly ? 'waiting=1' : '')
-      + (waitingOnly && _ibOverday ? '&overday=1' : '')
+      + (_ibSnoozedOnly ? '&snoozed=1' : '')
+      + (waitingOnly && _ibOverdayOnly ? '&overday=1' : '')
       + (_ibSource ? '&source=' + encodeURIComponent(_ibSource) : '')
       + '&q=' + encodeURIComponent(_ibQuery)
       + '&intent=' + encodeURIComponent(_ibIntent)
@@ -166,11 +180,20 @@ async function openInbox(waiting) {
     }
     // Чип появляется, только когда горящие есть: кнопка, отбирающая ноль,
     // выглядит сломанной.
-    if (_ibWaiting && (Number(d.overday) > 0 || _ibOverday)) {
+    if (_ibWaiting && (Number(d.overday) > 0 || _ibOverdayOnly)) {
       out += '<div class="filter-chips" style="margin:0 16px 8px">'
-        + '<div class="chip' + (_ibOverday ? ' on' : '') + '" role="button" tabindex="0" '
-        + 'onclick="inboxOverday(' + (_ibOverday ? 'false' : 'true') + ')">🔥 Дольше суток · '
+        + '<div class="chip' + (_ibOverdayOnly ? ' on' : '') + '" role="button" tabindex="0" '
+        + 'onclick="inboxOverday(' + (_ibOverdayOnly ? 'false' : 'true') + ')">🔥 Дольше суток · '
         + num(d.overday || 0) + '</div></div>';
+    }
+    // Отложенные: чип появляется, только когда они есть (или когда срез уже
+    // включён), — кнопка, отбирающая ноль, выглядит сломанной.
+    if (Number(d.snoozed) > 0 || _ibSnoozedOnly) {
+      out += '<div class="filter-chips" style="margin:0 16px 8px">'
+        + '<div class="chip' + (_ibSnoozedOnly ? ' on' : '') + '" role="button" tabindex="0" '
+        + 'aria-pressed="' + _ibSnoozedOnly + '" onclick="inboxSnoozed('
+        + (_ibSnoozedOnly ? 'false' : 'true') + ')">⏰ Отложенные · '
+        + num(d.snoozed || 0) + '</div></div>';
     }
     // Тип входящего стоял меткой на строке, но отобрать по нему было нечем:
     // владелец с сотней ждущих читал метки глазами. «Покажи тех, кто готов
@@ -226,7 +249,13 @@ async function openInbox(waiting) {
       body.innerHTML = out;
       return;
     }
-    if (!_ibRows.length && _ibOverday) {
+    if (!_ibRows.length && _ibSnoozedOnly) {
+      // Срок у всех прошёл — они уже вернулись в ждущие, и это надо сказать.
+      out += empty('⏰', 'Отложенных больше нет',
+        'Срок у всех прошёл — эти разговоры снова ждут ответа',
+        {label: 'Показать ждущих ответа', fn: 'inboxSnoozed(false)'});
+    }
+    if (!_ibRows.length && _ibOverdayOnly) {
       // Под срезом «пусто» — не «все ответили»: ждущие есть, просто моложе суток.
       out += empty('🔥', 'Дольше суток никто не ждёт',
         'Ждущие есть, но все написали меньше суток назад.',
@@ -397,6 +426,10 @@ async function openInboxThread(i) {
     out += _ibRefusalHtml(d.refusal, d.opted_out) + _ibOptOutHtml(t.peer_user_id, d.opted_out);
     // Разбор очереди «ждут ответа» подряд: из разговора — сразу к следующему
     // ждущему, без возврата в список и поиска глазами.
+    // «Вернусь позже»: единственным честным действием, кроме ответа, было
+    // «прочитано» — а это неправда, ответа не было. Отложенный разговор уходит
+    // из ждущих до срока и возвращается сам.
+    out += _ibSnoozeHtml(t);
     const nx = inboxNextWaiting(_ibRows, i);
     if (nx >= 0) {
       out += '<div style="padding:0 16px 16px"><button class="btn btn-s" style="width:100%" onclick="openInboxThread(' + nx + ')">' +
@@ -636,6 +669,16 @@ function _ibRefusalBadge(t) {
   return '';
 }
 
+// «Вернусь позже» — видно в строке и на вкладке «все», где отложенный остаётся:
+// иначе владелец решил бы, что человек забыт. Срок словами считает сервер
+// (services/inbox_snooze.until_words), чтобы бот и экран говорили одинаково.
+function _ibSnoozeBadge(t) {
+  if (!t || !t.snoozed_until) return '';
+  return ' <span style="font-size:var(--fs-xs);padding:1px 6px;border-radius:8px;'
+    + 'background:var(--sec-bg,rgba(127,127,127,.15));color:var(--hint)">⏰ '
+    + esc(t.snoozed_words || 'отложен') + '</span>';
+}
+
 function _ibRowsHtml(rows, base) {
   const from = Number(base || 0);
   return rows.map(function (t, k) {
@@ -654,7 +697,7 @@ function _ibRowsHtml(rows, base) {
           (t.intent_label ? ' <span style="font-size:var(--fs-xs);padding:1px 6px;border-radius:8px;background:var(--sec-bg,rgba(127,127,127,.15))">' +
             (IB_INTENT_ICON[t.intent] || '') + ' ' + esc(t.intent_label) + '</span>' : '') +
           (t.unread ? ' <span style="color:var(--accent);font-size:var(--fs-sm)">· ' + num(t.unread) + ' нов.</span>' : '') +
-          _ibRefusalBadge(t) + _ibNightHtml(t) + '</div>' +
+          _ibRefusalBadge(t) + _ibSnoozeBadge(t) + _ibNightHtml(t) + '</div>' +
         '<div class="row-val" style="font-size:var(--fs-sm);color:var(--hint)">' + esc(_ibWhen(t.last_at)) + '</div>' +
       '</div>' +
       '<div style="font-size:var(--fs-md);margin-top:2px;white-space:normal">' + esc(String(t.last_text || '').substring(0, 120)) + '</div>' +
@@ -789,7 +832,8 @@ async function _ibSearchNow() {
   const epoch = _ibListEpoch, asked = _ibQuery;
   try {
     const d = await api('/api/miniapp/inbox?' + (_ibWaiting ? 'waiting=1' : '')
-      + (_ibWaiting && _ibOverday ? '&overday=1' : '')
+      + (_ibSnoozedOnly ? '&snoozed=1' : '')
+      + (_ibWaiting && _ibOverdayOnly ? '&overday=1' : '')
       + (_ibSource ? '&source=' + encodeURIComponent(_ibSource) : '')
       + '&q=' + encodeURIComponent(asked)
       + '&intent=' + encodeURIComponent(_ibIntent)
@@ -1097,6 +1141,43 @@ function _ibOriginLine(o) {
 // Копирование — единственная честная дверь: copyToClipboard говорит
 // «скопировано» только тогда, когда это правда (встроенный браузер Telegram
 // даёт clipboard не всегда).
+// Кнопка откладывания в самой переписке: и чтобы отложить, и чтобы вернуть.
+function _ibSnoozeHtml(t) {
+  const pid = Number((t || {}).peer_user_id || 0);
+  if (!pid) return '';
+  if (t.snoozed_until) {
+    return '<div style="padding:0 16px 16px"><button class="btn btn-s" style="width:100%" '
+      + 'onclick="ibWake(' + pid + ')">⏰ Отложен · ' + esc(t.snoozed_words || '')
+      + ' — вернуть в ждущие</button></div>';
+  }
+  return '<div style="padding:0 16px 16px"><button class="btn btn-s" style="width:100%" '
+    + 'onclick="ibSnooze(' + pid + ')">⏰ Вернусь к этому позже</button></div>';
+}
+
+async function ibSnooze(pid) {
+  const period = await askChoice('Вернуться к разговору', [
+    {value: '3h', label: 'Через 3 часа', sub: 'сегодня же'},
+    {value: '1d', label: 'Завтра', sub: 'через сутки'},
+    {value: '3d', label: 'Через 3 дня', sub: ''},
+    {value: '7d', label: 'Через неделю', sub: ''},
+  ]);
+  if (!period) return;
+  try {
+    const d = await api('/api/miniapp/inbox/' + Number(pid) + '/snooze',
+      {method: 'POST', body: JSON.stringify({period: period})});
+    toast('⏰ Отложено · ' + (d.words || ''));
+    openInbox();
+  } catch (e) { toast('⚠️ ' + errRu(e, 'Разговор не отложен')); }
+}
+
+async function ibWake(pid) {
+  try {
+    await api('/api/miniapp/inbox/' + Number(pid) + '/wake', {method: 'POST'});
+    toast('⏳ Снова в ждущих');
+    openInbox();
+  } catch (e) { toast('⚠️ ' + errRu(e, 'Разговор не возвращён')); }
+}
+
 async function ibCopyDraft() {
   if (!_IB_DRAFT) { toast('⚠️ Черновика нет'); return; }
   await copyToClipboard(_IB_DRAFT, '📋 Черновик скопирован');

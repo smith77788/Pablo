@@ -990,6 +990,58 @@ def setup_routes(app: web.Application, pool) -> None:
             log.exception("accounts_pool_plan uid=%s", uid)
             return _owner_reason.response(exc)
 
+    async def accounts_mass_preview(request: web.Request) -> web.Response:
+        """Что именно будет стёрто массовым удалением. ТОЛЬКО чтение.
+
+        POST /api/miniapp/accounts/mass/preview. Подтверждение называло одно
+        число — «удалить N аккаунтов безвозвратно». Но статус аккаунта
+        проверяется не постоянно: среди отмеченных мог оказаться ЖИВОЙ, у
+        которого состояние «мёртв» осталось со старой проверки, — и владелец
+        уничтожал рабочую сессию, не увидев об этом ни слова. Здесь он видит,
+        сколько из отмеченных живы по статусу и насколько свежа проверка.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            body = await request.json()
+        except Exception:
+            return _err("Не удалось разобрать запрос", 400)
+        ids = sorted({int(x) for x in (body.get("account_ids") or [])
+                      if str(x).lstrip("-").isdigit()})
+        if not ids or len(ids) > _mass_cap():
+            return _err("Отметьте аккаунты в пределах лимита", 400)
+        row = await _safe_fetchrow(
+            pool,
+            "SELECT COUNT(*) AS found, "
+            " COUNT(*) FILTER (WHERE COALESCE(acc_status,'ok') NOT IN "
+            "   ('banned','deactivated','session_expired')) AS alive, "
+            " COUNT(*) FILTER (WHERE status_checked_at IS NULL) AS never_checked, "
+            " EXTRACT(DAY FROM now() - MIN(status_checked_at))::int AS oldest_days "
+            "FROM tg_accounts WHERE owner_id=$1 AND id=ANY($2::bigint[])",
+            uid, ids)
+        if not row or not int(row["found"] or 0):
+            return _err("Этих аккаунтов уже нет", 404)
+        found = int(row["found"])
+        alive = int(row["alive"] or 0)
+        never = int(row["never_checked"] or 0)
+        oldest = row["oldest_days"]
+        parts = [f"найдено {found} из отмеченных {len(ids)}"]
+        if alive:
+            parts.append(f"живых по статусу: {alive}")
+        else:
+            parts.append("живых по статусу нет")
+        if never:
+            parts.append(f"никогда не проверялись: {never}")
+        elif oldest is not None and int(oldest) > 0:
+            parts.append(f"самая старая проверка — {int(oldest)} дн. назад")
+        return _json_resp({
+            "ok": True, "asked": len(ids), "found": found, "alive": alive,
+            "never_checked": never,
+            "oldest_check_days": (None if oldest is None else int(oldest)),
+            "words": "; ".join(parts),
+        })
+
     async def accounts_mass(request: web.Request) -> web.Response:
         """Массовое действие над выбранными аккаунтами.
         body: {op: check|scan|leave_all|name|avatar|2fa, account_ids: [..], ...}"""
@@ -3378,6 +3430,7 @@ def setup_routes(app: web.Application, pool) -> None:
                         if int(n) != len(cooled) else
                         f"⚡ Кулдаун и риск-карантин сняты: {int(n)}")})
 
+    app.router.add_post("/api/miniapp/accounts/mass/preview", accounts_mass_preview)
     app.router.add_post("/api/miniapp/accounts/mass", accounts_mass)
     app.router.add_post("/api/miniapp/accounts/reset_cooled", accounts_reset_cooled)
     app.router.add_get("/api/miniapp/accounts/cooled", accounts_cooled_preview)

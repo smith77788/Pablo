@@ -209,6 +209,8 @@ async function openSalesManager(botId) {
     ]);
     _spBots = bots.bots || [];
     _spAccounts = pers.accounts || [];
+    window._spAccTotal = Number(pers.accounts_total || _spAccounts.length);
+    window._spAccMore = !!pers.accounts_has_more;
     const list = pers.personas || [];
     // Вход из карточки бота: если у бота уже есть менеджер — открыть его, иначе
     // создать нового с предвыбранным ботом.
@@ -339,11 +341,15 @@ async function openPersonaEditor(id) {
       // Вход в редактор мимо списка (из карточки бота): аккаунты ещё не читали.
       const pl = await api('/api/miniapp/sales/personas').catch(() => ({}));
       _spAccounts = pl.accounts || [];
+      window._spAccTotal = Number(pl.accounts_total || _spAccounts.length);
+      window._spAccMore = !!pl.accounts_has_more;
     }
     if (id) {
       const d = await api('/api/miniapp/sales/persona/' + id);
       persona = d.persona || {}; products = d.products || [];
       persona._targets = d.targets;
+      await _spAccNeed((d.targets || {}).account_ids ||
+        (persona.account_id ? [persona.account_id] : []));
       faqs = d.faqs || []; examples = d.examples || [];
       _spCurrent = persona;
       _spCurrent._delivery = d.delivery || [];
@@ -983,8 +989,12 @@ function _spAccountSection() {
       'с рабочей сессией. Подключите аккаунт в разделе «Аккаунты» — и менеджер сможет ' +
       'отвечать с него.</div>';
   }
+  const cut = window._spAccMore || window._spAccTotal > accs.length;
   h += '<div class="field"><label>Аккаунты менеджера</label>' +
-    _spPick('spAcc', accs.map(a => _spChk('spAcc', a.id, esc(a.label)))) +
+    _spPick('spAcc', accs.map(a => _spChk('spAcc', a.id, esc(a.label))),
+            cut ? 'spAccFind(this)' : '') +
+    (cut ? '<div class="field-note">Показано ' + num(accs.length) + ' из ' + num(window._spAccTotal) +
+      ' аккаунтов. Остальные ищите по имени, @нику или номеру — поиск идёт по всему парку.</div>' : '') +
     '<div class="field-note">Можно отметить несколько. Менеджер отвечает тем, кто написал ' +
     'первым, сам первым не пишет. Ответите клиенту сами — менеджер замолчит в этом чате. ' +
     'Настройки ниже общие для всех отмеченных аккаунтов.</div>' +
@@ -1006,16 +1016,65 @@ function _spChk(cls, id, label) {
     esc(String(id)) + '" onchange="spAccountToggle()"><span>' + label + '</span></label>';
 }
 // Свёрнутый список галочек: в строке — кто отмечен, по нажатию — список с поиском.
-function _spPick(cls, rows) {
+function _spPick(cls, rows, find) {
   return '<details class="inp" style="height:auto;padding:0 10px"><summary id="' + cls + 'Sum" ' +
-    'style="padding:9px 0;cursor:pointer">не выбраны</summary>' + (rows.length > 6
-    ? '<input class="inp" placeholder="Найти" style="margin:4px 0" oninput="spPickFind(this)">' : '') +
-    '<div style="max-height:260px;overflow:auto">' + rows.join('') + '</div></details>';
+    'style="padding:9px 0;cursor:pointer">не выбраны</summary>' + (find
+      ? '<input class="inp" placeholder="Найти по имени, @нику или номеру" style="margin:4px 0" ' +
+        'oninput="' + find + '">'
+      : rows.length > 6
+        ? '<input class="inp" placeholder="Найти" style="margin:4px 0" oninput="spPickFind(this)">' : '') +
+    '<div id="' + cls + 'Rows" style="max-height:260px;overflow:auto">' + rows.join('') + '</div></details>';
 }
 function spPickFind(inp) {
   const q = inp.value.trim().toLowerCase();
   inp.parentNode.querySelectorAll('label.chk-row').forEach(l => {
     l.style.display = l.textContent.toLowerCase().includes(q) ? '' : 'none'; });
+}
+// Поиск по всему парку аккаунтов, а не по загруженному окну: без него аккаунт
+// за краем окна (их бывают тысячи) назначить менеджеру было нельзя.
+function spAccFind(inp) {
+  const q = String(inp.value || '').trim();
+  clearTimeout(window._spAccFindT);
+  window._spAccFindT = setTimeout(() => spAccLoad(q), 300);
+}
+async function spAccLoad(q) {
+  const box = document.getElementById('spAccRows');
+  if (!box) return;
+  const on = _spChecked('spAcc');
+  let d;
+  try {
+    d = await api('/api/miniapp/sales/accounts?ids=' + on.join(',') +
+      '&q=' + encodeURIComponent(q || ''));
+  } catch (e) {
+    box.innerHTML = '<div class="field-note" style="padding:6px 2px">' +
+      esc(String((e && e.message) || 'Не удалось найти аккаунты')) + '</div>';
+    return;
+  }
+  const found = d.accounts || [];
+  // Найденные дополняют окно: отмеченные галочки не должны исчезнуть из списка.
+  const seen = new Set(found.map(a => a.id));
+  _spAccounts = found.concat((_spAccounts || []).filter(a => !seen.has(a.id) && on.includes(a.id)));
+  window._spAccTotal = Number(d.total || _spAccounts.length);
+  window._spAccMore = !!d.has_more;
+  box.innerHTML = found.length
+    ? _spAccounts.map(a => _spChk('spAcc', a.id, esc(a.label))).join('')
+    : '<div class="field-note" style="padding:6px 2px">Ничего не нашлось. ' +
+      'Проверьте написание или очистите поиск.</div>';
+  _spCheck('spAcc', on);
+  spAccountToggle();
+}
+// Уже привязанные аккаунты обязаны быть в списке, где бы они ни стояли в парке:
+// иначе форма открылась бы без их галочек и сохранение сняло бы привязку молча.
+async function _spAccNeed(ids) {
+  const want = (ids || []).map(Number).filter(Boolean);
+  const have = new Set((_spAccounts || []).map(a => Number(a.id)));
+  if (!want.some(i => !have.has(i))) return;
+  const d = await api('/api/miniapp/sales/accounts?ids=' + want.join(',')).catch(() => null);
+  if (!d) return;
+  const seen = new Set((d.accounts || []).map(a => a.id));
+  _spAccounts = (d.accounts || []).concat((_spAccounts || []).filter(a => !seen.has(a.id)));
+  window._spAccTotal = Number(d.total || window._spAccTotal || _spAccounts.length);
+  window._spAccMore = !!d.has_more;
 }
 function _spPickSum(cls) {
   const el = document.getElementById(cls + 'Sum');
@@ -2233,7 +2292,7 @@ async function spCopy(step) {
 // ── Сеть магазинов по городам ────────────────────────────────────────────────────
 // ES-модуль mini_app/shop_network.js грузится по нажатию «🌐 Сеть магазинов».
 async function spNetwork(p) {
-  try { (await import('/miniapp/shop_network.js')).openNetwork(p && p.id ? p : null); }
+  try { (await import(new URL('shop_network.js', document.baseURI))).openNetwork(p && p.id ? p : null); }
   catch (e) { toast('⚠️ ' + errRu(e, 'Не удалось открыть экран')); }
 }
 
@@ -2245,14 +2304,14 @@ async function spHome(arg) {
     const to = arg.slice(3);
     if (to === 'inbox') return openInbox(true);
     // Диалоги, переданные человеку: взять, вернуть боту, ответить — ES-модуль sales_desk.js.
-    if (to === 'desk') return import('/miniapp/sales_desk.js').then(m => m.openSalesDesk(), e => toast('⚠️ ' + errRu(e)));
+    if (to === 'desk') return import(new URL('sales_desk.js', document.baseURI)).then(m => m.openSalesDesk(), e => toast('⚠️ ' + errRu(e)));
     if (to === 'journal') return spAiJournal();
     if (to === 'knowledge') return spKb();
     if (to === 'team') return spTeam();
     if (to === 'forecast') return openPurchaseForecast();
     if (to === 'market') return spMarket();
     if (to === 'network') return spNetwork();
-    if (to === 'infragram') return import('/miniapp/sales_network.js').then(m => m.openSalesNetwork(), e => toast('⚠️ ' + errRu(e)));
+    if (to === 'infragram') return import(new URL('sales_network.js', document.baseURI)).then(m => m.openSalesNetwork(), e => toast('⚠️ ' + errRu(e)));
     if (to.indexOf('orders') === 0) return spOrders(to.slice(7));
     if (to === 'manager') {
       const p = (_spCurrent && _spCurrent._home || []).find(x => !x.is_active || !x.bot_id);
@@ -2918,12 +2977,31 @@ function spRulesHtml(data) {
       + 'Правил нет. Напишите фразой, кому передавать заказы: '
       + '«заказы из Киева — Оле, крупные — мне».</div></div></div>';
   } else {
-    h += rows.map(r =>
-      '<div class="row"><div class="row-ico">📜</div><div class="row-body">'
+    // Порядок = приоритет: заказ забирает ПЕРВОЕ подошедшее правило
+    // (services/word_rules.route_order). Сказать это надо до списка, иначе
+    // список читается как набор равных правил, и владелец не понимает,
+    // почему узкое правило молчит.
+    h += '<div class="row"><div class="row-body"><div class="row-val" '
+      + 'style="white-space:normal">' + esc(data.order_note
+        || 'Заказ забирает первое подошедшее правило — порядок это приоритет.')
+      + '</div></div></div>';
+    h += rows.map((r, place) =>
+      '<div class="row"><div class="row-ico">' + (place + 1) + '</div><div class="row-body">'
       + '<div class="row-val" style="white-space:normal">' + r.line + '</div>'
       + '<div class="row-val">на прошлых заказах поймало бы ' + num(r.hits)
       + ' из ' + num(r.orders) + '</div>'
-      + '<div>' + UI.button('Убрать', 'spRuleDel', r.index) + '</div>'
+      // Перекрытое правило не сработает НИ РАЗУ. Молчать об этом нельзя:
+      // владелец считает, что заказы из Киева уходят Оле, а их давно
+      // забирает вышестоящее правило.
+      + (r.shadowed_by !== null && r.shadowed_by !== undefined
+          ? '<div class="row-val" style="white-space:normal;color:var(--danger)">⚠️ '
+            + esc(r.shadow_words || '') + '</div>'
+          : '')
+      + '<div>'
+      + (r.can_up ? UI.button('↑ Выше', 'spRuleMove', r.index, 'up') : '')
+      + (r.can_down ? UI.button('↓ Ниже', 'spRuleMove', r.index, 'down') : '')
+      + UI.button('Убрать', 'spRuleDel', r.index)
+      + '</div>'
       + '</div></div>').join('');
   }
   if (rows.length < data.max_rules) {
@@ -2944,6 +3022,17 @@ async function spRuleAdd() {
     else toast('✅ Сохранено правил: ' + r.saved
                + ((r.skipped || []).length ? ' · не разобрано: ' + r.skipped.join('; ') : ''));
   } catch (e) { toast('⚠️ ' + errRu(e, 'Правило не сохранилось')); }
+  spHome();
+}
+// Перестановка обратима тем же нажатием в другую сторону, поэтому без
+// подтверждения. Край списка сервер называет словом «уже первое» — это не
+// поломка, и красным его не показываем.
+async function spRuleMove(index, dir) {
+  try {
+    await api('/api/miniapp/word_rules/' + Number(index) + '/move',
+              {method: 'POST', body: JSON.stringify({dir: dir === 'down' ? 'down' : 'up'})});
+    toast(dir === 'down' ? '↓ Правило ниже' : '↑ Правило выше');
+  } catch (e) { toast('⚠️ ' + errRu(e, 'Правило не переставилось')); }
   spHome();
 }
 async function spRuleDel(index) {

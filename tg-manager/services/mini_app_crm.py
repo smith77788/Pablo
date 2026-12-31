@@ -31,6 +31,7 @@ def setup_routes(app: web.Application, pool) -> None:
         _csv_resp,
         _err, _get_uid, _json_resp, bad_body_response, log,
     )
+    from services.security import validate_string
 
     def _peer(request):
         try:
@@ -71,7 +72,12 @@ def setup_routes(app: web.Application, pool) -> None:
                                          # Тип входящего («готов купить») —
                                          # тоже отбор, и его делает сервер по
                                          # всем ждущим, а не экран по сотне.
-                                         intent=request.query.get("intent"))
+                                         intent=request.query.get("intent"),
+                                         # «Отложенные» — срез, а не вкладка:
+                                         # отбирает сервер по всему ящику,
+                                         # иначе «отложил» значило «потерял».
+                                         snoozed_only=request.query.get("snoozed")
+                                         in ("1", "true", "yes"))
             # Тип входящего у ждущих: «готов купить», «цена», «жалоба» —
             # services/ai_inbox_assist.label_threads.
             from services.ai_inbox_assist import label_threads, money_first
@@ -168,6 +174,57 @@ def setup_routes(app: web.Application, pool) -> None:
             log.exception("inbox_read uid=%s", uid)
             return _owner_reason.response(
                 exc, fallback="Не удалось отметить переписку прочитанной.")
+
+    async def inbox_snooze(request: web.Request) -> web.Response:
+        """«Вернусь к этому позже»: убрать разговор из ждущих до срока.
+
+        Это не «прочитано»: ответа не было, и разговор вернётся сам, когда срок
+        пройдёт. Срок считает сервер по пресету — телу запроса здесь верить
+        нечем, а произвольная метка времени от клиента ушла бы в прошлое или на
+        годы вперёд.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        pid = _peer(request)
+        if not pid:
+            return _err("Неверный собеседник", 400)
+        try:
+            body = await request.json()
+        except Exception:
+            body = {}
+        from services import inbox_snooze as _snz
+        until = _snz.period_until(body.get("period"))
+        if until is None:
+            return _err("Выберите, на сколько отложить", 400)
+        note = validate_string(body.get("note"), max_len=200) or ""
+        try:
+            saved = await _snz.set_snooze(pool, uid, pid, until, note)
+        except ValueError as exc:
+            return _err(str(exc), 400)
+        except Exception as exc:
+            log.exception("inbox_snooze uid=%s peer=%s", uid, pid)
+            return _owner_reason.response(exc, fallback="Разговор не отложен.")
+        return _json_resp({"ok": True, "until_at": saved.isoformat(),
+                           "words": _snz.until_words(saved)})
+
+    async def inbox_wake(request: web.Request) -> web.Response:
+        """Вернуть отложенный разговор в «ждут ответа» прямо сейчас."""
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        pid = _peer(request)
+        if not pid:
+            return _err("Неверный собеседник", 400)
+        from services import inbox_snooze as _snz
+        try:
+            woke = await _snz.wake(pool, uid, pid)
+        except Exception as exc:
+            log.exception("inbox_wake uid=%s peer=%s", uid, pid)
+            return _owner_reason.response(exc, fallback="Разговор не возвращён.")
+        if not woke:
+            return _err("Этот разговор не был отложен", 404)
+        return _json_resp({"ok": True})
 
     async def inbox_make_contact(request: web.Request) -> web.Response:
         """Завести клиента прямо из разговора: входящий покупатель — не гость.
@@ -429,6 +486,8 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_get("/api/miniapp/inbox/{peer_user_id}", inbox_thread)
     app.router.add_post("/api/miniapp/inbox/{peer_user_id}/opt_out", inbox_opt_out)
     app.router.add_post("/api/miniapp/inbox/{peer_user_id}/read", inbox_read)
+    app.router.add_post("/api/miniapp/inbox/{peer_user_id}/snooze", inbox_snooze)
+    app.router.add_post("/api/miniapp/inbox/{peer_user_id}/wake", inbox_wake)
     app.router.add_post("/api/miniapp/inbox/{peer_user_id}/contact", inbox_make_contact)
     app.router.add_post("/api/miniapp/inbox/{peer_user_id}/reply", inbox_reply)
     app.router.add_get("/api/miniapp/money_funnel", money_funnel_get)

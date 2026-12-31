@@ -42,7 +42,7 @@ def test_bot_lookup_asset_is_small_and_on_demand():
     launcher=(ROOT/"mini_app/screens/app_bot_tools.js").read_text()
     module=(ROOT/"mini_app/bot_catalog_search.js").read_text()
     assert "bot_catalog_search.js" not in main
-    assert "import('/miniapp/bot_catalog_search.js'" in launcher
+    assert "import(new URL('bot_catalog_search.js', document.baseURI)" in launcher
     assert len(gzip.compress(miniapp_minify.strip_js(module).encode(),6)) < 4096
     assert "connect_discovered" not in module and "scan_fleet" not in module
 

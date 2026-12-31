@@ -903,6 +903,42 @@ async def add_template(pool, owner_id: int, body: str, title: str = "") -> dict:
     return {"ok": True, "id": int(tid)}
 
 
+async def update_template(pool, owner_id: int, template_id: int, body: str,
+                          title: str = "") -> dict:
+    """Поправить свой шаблон. Проверки те же, что при добавлении.
+
+    Шаблон ответа жил «только создать и удалить»: опечатку в тексте на четыре
+    тысячи знаков владелец правил, стирая шаблон и набирая его заново. Встроенные
+    шаблоны (ключ d…) здесь не трогаются вовсе: у них нет своего номера, и
+    менять общие образцы владелец не просил.
+    """
+    body = (body or "").strip()
+    if not body:
+        return {"ok": False, "error": "Пустой текст шаблона"}
+    if len(body) > 4000:
+        return {"ok": False, "error": "Текст длиннее 4000 символов"}
+    was = await pool.fetchrow(
+        "SELECT title, body FROM lead_templates WHERE id = $1 AND owner_id = $2",
+        int(template_id), int(owner_id))
+    if was is None:
+        return {"ok": False, "status": 404,
+                "error": "Шаблон не найден — возможно, он удалён"}
+    # Подпись кнопки бывает своя, а бывает взята из начала текста. Если она
+    # была взята — после правки текста берём её заново, иначе на кнопке
+    # осталась бы первая строка СТАРОГО текста. Свою подпись не трогаем.
+    derived = was["title"] == template_title(was["body"])
+    name = template_title(body) if derived else template_title(body, title or was["title"])
+    row = await pool.fetchrow(
+        "UPDATE lead_templates SET title = $3, body = $4 "
+        "WHERE id = $1 AND owner_id = $2 RETURNING id, title, body",
+        int(template_id), int(owner_id), name, body)
+    if row is None:
+        return {"ok": False, "status": 404,
+                "error": "Шаблон не найден — возможно, он удалён"}
+    return {"ok": True, "id": int(row["id"]), "title": row["title"],
+            "body": row["body"]}
+
+
 async def delete_template(pool, owner_id: int, template_id: int) -> bool:
     r = await pool.execute("DELETE FROM lead_templates WHERE id = $1 AND owner_id = $2",
                            int(template_id), int(owner_id))

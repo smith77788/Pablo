@@ -374,6 +374,46 @@ async def get_segment_filters(pool, owner_id, segment_id: int) -> dict | None:
     return f or {}
 
 
+async def update_segment(pool, owner_id, segment_id: int, *, name=None,
+                         filters=None) -> dict | None:
+    """Переименовать сегмент и/или обновить его отбор.
+
+    У сохранённого сегмента было только два конца жизни: создать и удалить.
+    Опечатку в названии и отбор, который перестал подходить, владелец мог
+    исправить лишь «удалить и сохранить заново» — и терял сегмент везде, где
+    на него уже ссылались. Ответ возвращает то, что ЛЕЖИТ в базе после
+    записи, а не то, что прислал экран. Пропавший сегмент — None.
+    """
+    import json as _json
+    sets, params = [], [segment_id, owner_id]
+    if name is not None:
+        clean = (name or "").strip()[:80]
+        if not clean:
+            raise ValueError("Укажите название сегмента")
+        params.append(clean)
+        sets.append(f"name=${len(params)}")
+    if filters is not None:
+        params.append(_json.dumps(_clean_filters(filters or {})))
+        sets.append(f"filters=${len(params)}::jsonb")
+    if not sets:
+        raise ValueError("Нечего менять: ни названия, ни отбора")
+    await pool.execute(
+        f"UPDATE saved_segments SET {', '.join(sets)} WHERE id=$1 AND owner_id=$2",
+        *params)
+    row = await pool.fetchrow(
+        "SELECT id, name, filters FROM saved_segments WHERE id=$1 AND owner_id=$2",
+        segment_id, owner_id)
+    if not row:
+        return None
+    f = row["filters"]
+    if isinstance(f, str):
+        try:
+            f = _json.loads(f)
+        except Exception:
+            f = {}
+    return {"id": int(row["id"]), "name": row["name"], "filters": f or {}}
+
+
 async def delete_segment(pool, owner_id, segment_id: int) -> bool:
     res = await pool.execute(
         "DELETE FROM saved_segments WHERE id=$1 AND owner_id=$2", segment_id, owner_id)

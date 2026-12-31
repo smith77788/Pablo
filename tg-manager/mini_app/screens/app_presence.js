@@ -188,7 +188,7 @@ async function _gpLoadAccs(q, reset = false) {
   const query = document.getElementById('gpAccountsList__q');
   if (reset && query) query.value = '';
   try {
-    const {createGeoAccountPicker} = await import('/miniapp/geo_account_picker.js');
+    const {createGeoAccountPicker} = await import(new URL('geo_account_picker.js', document.baseURI));
     _gpAccounts ||= createGeoAccountPicker({
       list: box, load: term => accPickerLoad('', term), currentQuery: () => query?.value.trim() || '',
       statusNote: (data, excluded) => accPickerSetNote('gpAccountsList',
@@ -311,7 +311,7 @@ async function openGpExistingChannels() {
   const mixed = draft.source===2;
   const host = document.getElementById(mixed?'gpMixedPicker':'gpExistingPicker');
   try {
-    const {geoExistingScope, mountGeoExistingPicker} = await import('/miniapp/geo_existing_picker.js');
+    const {geoExistingScope, mountGeoExistingPicker} = await import(new URL('geo_existing_picker.js', document.baseURI));
     if (root.geoDraft!==draft || draft.step!=='assign' || draft.source!==(mixed?2:true) || !root.classList.contains('show')) return;
     const readScope = () => root.geoDraft!==draft || draft.source!==(mixed?2:true) ? null : geoExistingScope(document.getElementById('gpGeoPreset').value,
       document.getElementById('gpCustomCities').value, GP_GEO_PICKER.selected);
@@ -777,6 +777,21 @@ async function submitBulkEdit() {
 }
 
 // Объявление во все группы аккаунта — операция group_announce, как в боте.
+// Потолок суток на аккаунт владелец задаёт сам (поле рядом с текстом); сервер
+// всё равно не пустит выше своего предела.
+// Потолок суток на аккаунт: спрашиваем ТОЛЬКО когда он решает дело — групп
+// больше, чем можно отправить сегодня. Поле в разметку не добавляем: страница
+// первого открытия может только сокращаться.
+async function _gaAskPerDay(plan) {
+  if (!plan || !plan.rest) return plan.cap || 0;
+  const v = await askPrompt('Групп в сутки с этого аккаунта (1–'
+    + (plan.cap_max || 80) + '). Больше — выше риск флуда и бана в группах.',
+    {value: String(plan.cap || 30)});
+  if (v === null) return null;
+  const n = parseInt(v, 10);
+  return Number.isFinite(n) && n > 0 ? Math.min(n, plan.cap_max || 80) : (plan.cap || 0);
+}
+
 async function submitGroupAnnounce() {
   const errEl = document.getElementById('gaErr');
   errEl.textContent = '';
@@ -792,14 +807,39 @@ async function submitGroupAnnounce() {
     return;
   }
   const gaWho = (gaT && gaT.sample.length) ? '\n\n' + _mpChList(gaT.sample, 5) : '';
+  // Исполнитель держит суточный потолок на аккаунт и продолжает назавтра:
+  // обещать все группы «сегодня» нельзя. Спрашиваем план ДО подтверждения.
+  let plan = null;
+  try {
+    plan = await api('/api/miniapp/groups/announce/preview', {method:'POST',
+      body: JSON.stringify({acc_id: +accId})});
+  } catch (e) { errEl.textContent = errRu(e, 'Не удалось посчитать темп'); return; }
+  if (plan && plan.account_ready === false) {
+    errEl.textContent = 'Аккаунт неактивен или без сессии — выберите другой';
+    return;
+  }
+  let perDay = plan ? (plan.cap || 0) : 0;
+  if (plan && plan.rest) {
+    const chosen = await _gaAskPerDay(plan);
+    if (chosen === null) return;
+    if (chosen !== plan.cap) {
+      try {
+        plan = await api('/api/miniapp/groups/announce/preview', {method:'POST',
+          body: JSON.stringify({acc_id: +accId, per_day: chosen})});
+      } catch (e) { errEl.textContent = errRu(e, 'Не удалось посчитать темп'); return; }
+    }
+    perDay = chosen;
+  }
+  const gaPlan = plan && plan.words ? '\n\n' + plan.words + '.' : '';
   if (!await askConfirm('Разослать объявление во все группы этого аккаунта'
-      + massScale(gaT, 'группа', 'группы', 'групп') + '?' + gaWho
+      + massScale(gaT, 'группа', 'группы', 'групп') + '?' + gaWho + gaPlan
       + '\n\nСообщения уйдут реальным людям — отменить отправку нельзя.')) return;
   try {
     const r = await api('/api/miniapp/groups/announce', {method:'POST', body:JSON.stringify({
-      acc_id: +accId, text,
+      acc_id: +accId, text, per_day: perDay,
     })});
-    toast(`📣 Объявление запущено · групп: ${r.groups} · операция #${r.op_id}`);
+    toast('📣 Объявление поставлено · ' + (r.words || ('групп: ' + r.groups))
+      + ' · операция #' + r.op_id);
     if (r.op_id) pollOpResult(r.op_id, 'Объявление в группы');
     document.getElementById('gaText').value = '';
     openMassOps();
@@ -939,8 +979,19 @@ async function submitMassMembership(kind) {
   const delay = document.getElementById('mjDelay')?.value || 'smart';
   const isJoin = kind === 'join';
   const word = isJoin ? 'вступить в' : 'выйти из';
+  // Прогноз ДО подтверждения: сколько займёт и чем рискует. Считает сервер
+  // той же дверью, что и бот (capacity_planner), по тем же аккаунтам, что
+  // возьмёт сам запуск. Сбой прогноза не выдаём за согласие владельца.
+  let plan;
+  try {
+    plan = await api('/api/miniapp/channels/bulk_membership/preview', {method:'POST',
+      body: JSON.stringify({kind, targets, account_ids: accIds})});
+  } catch(e) { errEl.textContent = errRu(e,'Не удалось рассчитать прогноз'); return; }
+  const skipped = Number(plan.skipped_accounts || 0);
   // Действие затрагивает реальные аккаунты и обратимо только вручную → подтверждаем.
-  if (!await askConfirm(`Массово ${word} ${targets.length} ${plural(targets.length,'чате','чатах','чатах')} с ${accIds.length} ${plural(accIds.length,'аккаунта','аккаунтов','аккаунтов')}?\n\nТемп: ${document.getElementById('mjDelay').selectedOptions[0].textContent}\nВсего действий: ${targets.length*accIds.length}`)) return;
+  if (!await askConfirm(`Массово ${word} ${targets.length} ${plural(targets.length,'чате','чатах','чатах')} с ${plan.accounts} ${plural(plan.accounts,'аккаунта','аккаунтов','аккаунтов')}?\n\nТемп: ${document.getElementById('mjDelay').selectedOptions[0].textContent}\nВсего действий: ${plan.total_items}\nПрогноз: ${plan.words}`
+      + (skipped ? `\nНе возьмём аккаунтов: ${skipped} (выключены или без сессии)` : '')
+      + (plan.note ? `\n${plan.note}` : ''))) return;
   try {
     // URL пишем целиком, а не склейкой: статические гейты (мёртвые роуты)
     // не умеют разрешать динамические пути, да и грепается так честнее.
@@ -1487,7 +1538,7 @@ async function loadCfRecentMore() { CFR_OFFSET = CFR_ROWS.length; await loadCfRe
 async function previewFactoryNames(prefix) {
   try {
     const version=document.getElementById('s-chanfactory').cfVersion;
-    const {renderFactoryNamePreview} = await import('/miniapp/factory_name_preview.js');
+    const {renderFactoryNamePreview} = await import(new URL('factory_name_preview.js', document.baseURI));
     await renderFactoryNamePreview(prefix, '/api/miniapp/factory/name_preview', api, esc, errRu, version);
   } catch(e) { toast('Не удалось открыть предпросмотр @'); }
 }

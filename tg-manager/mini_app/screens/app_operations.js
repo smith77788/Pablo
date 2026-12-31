@@ -117,7 +117,7 @@ function _resetOpsTiming() {
   elOpsTiming('Read').disabled = false;
   elOpsTiming('Report').replaceChildren();
   elOpsTiming('Message').textContent = '';
-  import('/miniapp/operation_health_view.js').then(m => m.mount(section, '/api/miniapp/operations/health')).catch(() => {});
+  import(new URL('operation_health_view.js', document.baseURI)).then(m => m.mount(section, '/api/miniapp/operations/health')).catch(() => {});
 }
 function elOpsTiming(suffix) { return document.getElementById('opsTiming' + suffix); }
 // Обработчики висят на разметке (onchange/onclick), а не вешаются при старте:
@@ -148,7 +148,7 @@ async function _readOpsTiming(target) {
   button.disabled = true;
   message.textContent = 'Считаем время по журналу…';
   try {
-    const { renderOwnerOperationTiming } = await import('/miniapp/operation_timing_view.js');
+    const { renderOwnerOperationTiming } = await import(new URL('operation_timing_view.js', document.baseURI));
     if (!current()) return;
     const params = target ? {start:target.start,end:target.end} : {days:String(days)};
     const r = await fetchT('/api/miniapp/operation_timing?' +
@@ -411,7 +411,7 @@ async function openOpLogRow(i) {
   const l = OPLOG_ROWS[i], run = OPDET_RUN;
   if (!l) return;
   try {
-    const {showOperationLogRow} = await import('/miniapp/operation_log_row.js');
+    const {showOperationLogRow} = await import(new URL('operation_log_row.js', document.baseURI));
     if (_opDetailCurrent(run) && OPLOG_ROWS[i] === l) showOperationLogRow(l, i, OPLOG_ROWS, _opLogBadge, _opLogStRu);
   } catch(e) { if (_opDetailCurrent(run)) toast(errRu(e)); }
 }
@@ -783,8 +783,10 @@ async function bhKeywords() {
     box.innerHTML = '<div class="sec">Память поиска</div>' + (rows.length
       ? rows.map(r => '<div class="row"><div class="row-ico" style="background:var(--bg-blue-16)">🔍</div>'
         + '<div class="row-body"><div class="row-name">' + esc(r.keyword) + '</div>'
-        + '<div class="row-sub">искали ' + num(r.count) + ' раз · близость '
-        + Math.round(r.affinity) + '</div></div></div>').join('')
+        + '<div class="row-sub">' + [
+            'искали ' + num(r.count) + ' ' + plural(Number(r.count) || 0, 'раз', 'раза', 'раз'),
+            esc(r.affinity_words || ''), esc(r.when_words || '')
+          ].filter(Boolean).join(' · ') + '</div></div></div>').join('')
       : '<div style="font-size:var(--fs-md);color:var(--hint);padding:6px 0">'
         + 'Поиском ещё не пользовались.</div>');
   } catch(e) {

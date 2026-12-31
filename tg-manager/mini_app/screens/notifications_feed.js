@@ -205,7 +205,7 @@ async function _nfRender(unread, expansion = _nfExpanded()) {
   const render = ++NF_RENDER, epoch = NF_EPOCH, scope = NF_SCOPE;
   const current = () => _nfOwns(scope) && render === NF_RENDER && epoch === NF_EPOCH;
   try {
-    const {renderQueueNotifications} = await import('/miniapp/queue_notifications_view.js');
+    const {renderQueueNotifications} = await import(new URL('queue_notifications_view.js', document.baseURI));
     if (!current()) return;
     renderQueueNotifications({unread, kinds:NF_KINDS, pref:NF_PREF, unreadOnly:NF_UNREAD_ONLY,
       rows:NF_ROWS, hasMore:NF_HAS_MORE, expanded:expansion, txt, esc, empty, num, ago, current:() => _nfOwns(scope),

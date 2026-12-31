@@ -19,6 +19,7 @@
  * браузера, то есть в CI. Этот скрипт — измеритель для глаз и для случаев,
  * когда размер получается из вёрстки, а не из объявленного стиля.
  */
+import { startStaticServer } from './_static_server.mjs';
 import { createRequire } from 'module';
 const require = createRequire(import.meta.url);
 const path = require('path');
@@ -49,7 +50,10 @@ await page.addInitScript(() => {
 });
 const errs = [];
 page.on('pageerror', e => errs.push(e.message));
-await page.goto('file://' + path.resolve(process.cwd(), 'mini_app/index.html'), { waitUntil:'load', timeout:30000 });
+// По HTTP, а не файлом: под file:// ленивые куски экранов не грузятся, и
+// мерить их зоны нажатия не на чем.
+const site = await startStaticServer(path.resolve(process.cwd(), 'mini_app'));
+await page.goto(site.origin + '/index.html', { waitUntil:'load', timeout:30000 });
 await page.waitForTimeout(1500);
 
 const res = await page.evaluate(async () => {
@@ -127,3 +131,4 @@ console.log('JSON ' + JSON.stringify({
   worst_over: Object.entries(over).sort((a, b) => b[1] - a[1]).slice(0, 12).map(([k, v]) => v + 'x ' + k),
 }));
 await browser.close();
+await site.close();

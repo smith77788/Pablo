@@ -55,13 +55,38 @@ def setup_routes(app: web.Application, pool) -> None:
         # Аккаунты, которым можно назначить менеджера (services/account_sales):
         # форма показывает их рядом с ботами.
         from services import account_sales as _acs
+        page = {"items": [], "total": 0, "has_more": False}
         try:
-            accounts = await _acs.accounts_for_owner(pool, uid)
+            page = await _acs.accounts_page(pool, uid)
         except Exception:
             log.warning("sp_list: аккаунты для менеджера не прочитаны uid=%s", uid)
-            accounts = []
         return _json_resp({"personas": await _bsp.list_personas(pool, uid),
-                           "accounts": accounts})
+                           "accounts": page["items"],
+                           "accounts_total": page["total"],
+                           "accounts_has_more": page["has_more"]})
+
+    async def sp_accounts(request):
+        """Поиск по аккаунтам для привязки менеджера.
+
+        Окно формы (200) меньше парка. Без этого маршрута аккаунт за краем окна
+        назначить было нельзя: клиентский фильтр перебирает только загруженное.
+        `ids` — уже привязанные: они возвращаются всегда, чтобы форма не
+        открылась без их галочек и сохранение молча не сняло привязку.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        from services import account_sales as _acs
+        ids = [p for p in (request.query.get("ids") or "").split(",") if p.strip().isdigit()]
+        try:
+            page = await _acs.accounts_page(
+                pool, uid, search=request.query.get("q", ""),
+                offset=_list_offset(request), include_ids=ids)
+        except Exception as exc:
+            log.exception("sp_accounts uid=%s", uid)
+            return _owner_reason.response(exc, fallback="Не удалось прочитать аккаунты")
+        return _json_resp({"accounts": page["items"], "total": page["total"],
+                           "has_more": page["has_more"]})
 
     async def sp_create(request):
         uid = _get_uid(request)
@@ -1009,6 +1034,7 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_post("/api/miniapp/sales/autopilot", autopilot_set)
     app.router.add_post("/api/miniapp/sales/platform-switch", platform_switch)
     app.router.add_get("/api/miniapp/sales/personas", sp_list)
+    app.router.add_get("/api/miniapp/sales/accounts", sp_accounts)
     app.router.add_post("/api/miniapp/sales/persona", sp_create)
     app.router.add_get("/api/miniapp/sales/persona/{pid}", sp_detail)
     app.router.add_patch("/api/miniapp/sales/persona/{pid}", sp_update)

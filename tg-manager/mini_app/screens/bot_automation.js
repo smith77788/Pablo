@@ -66,6 +66,7 @@ function botAutoRender(syncOnly) {
           + (value ? ': ' + value : '')) + '</div>' +
         '<div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap">' +
         (data.can_edit || rule.is_active ? btn(rule.is_active ? 'Выключить' : 'Включить', 'active', rule.id, rule.is_active ? 0 : 1) : '') +
+        (data.can_edit ? btn('Изменить', 'edit', rule.id, 0) : '') +
         btn('Удалить', 'delete', rule.id, 0) + '</div></div></div>';
     };
     const options = list => (list || []).map(item => '<option value="' + UI.esc(item.key) + '">' + UI.esc(item.label) + '</option>').join('');
@@ -77,9 +78,12 @@ function botAutoRender(syncOnly) {
       ? UI.alert({severity:'medium', title:'Новые правила — с тарифа ' + plan,
                   detail:'Созданные раньше правила можно выключить и удалить.',
                   buttonHtml: UI.button('Тарифы и оплата', 'openBilling')})
-      : rules.length >= data.max_rules
+      // Правка правила места не занимает, поэтому при полном потолке форма
+      // остаётся доступной для изменения — иначе «изменить» означало бы
+      // «сперва удалить», то есть остаться без правила совсем.
+      : (rules.length >= data.max_rules && !state.editing)
       ? UI.alert({severity:'medium', title:'У бота ' + data.max_rules + ' правил', detail:'Удалите лишние, чтобы добавить новое.'})
-      : UI.block('Новое правило',
+      : UI.block(state.editing ? 'Изменить правило' : 'Новое правило',
         '<div class="field"><label class="field-label" for="baTrigger">Когда</label>' +
         '<select id="baTrigger" class="inp" onchange="botAutoRender(1)">' + options(data.triggers) + '</select></div>' +
         '<div class="field" id="baTriggerValueField"><label class="field-label" for="baTriggerValue" id="baTriggerValueLabel"></label>' +
@@ -93,7 +97,10 @@ function botAutoRender(syncOnly) {
           : '<div class="field-note">У бота нет цепочек. Создайте её в разделе «Воронки».</div>') + '</div>' +
         '<div class="field"><label class="field-label" for="baName">Название (необязательно)</label>' +
         '<input id="baName" class="inp" maxlength="100" autocomplete="off"></div>' +
-        '<button type="button" class="ui-btn" id="baSave" onclick="botAutoDo(\'create\',0,0)">Сохранить правило</button>' +
+        '<button type="button" class="ui-btn" id="baSave" onclick="' +
+          (state.editing ? UI.call('botAutoDo', 'save', state.editing, 0) : 'botAutoDo(\'create\',0,0)') + '">' +
+          (state.editing ? 'Сохранить изменения' : 'Сохранить правило') + '</button>' +
+        (state.editing ? UI.button('Отменить правку', 'botAutoCancelEdit') : '') +
         '<div id="baStatus" class="field-note" role="status"></div>');
     document.getElementById('bot-automation-body').innerHTML = UI.block(title,
       '<p>Правило срабатывает само: например, отправляет приветствие новому пользователю или ставит тег по ключевому слову.</p>' +
@@ -113,6 +120,33 @@ function botAutoRender(syncOnly) {
   document.getElementById('baTextLabel').textContent = a?.value || '';
   text.maxLength = action.value === 'send_message' ? 4096 : 64;
   text.rows = action.value === 'send_message' ? 3 : 1;
+  // Форму правки заполняем ОДИН раз на вход в режим: иначе каждая
+  // перерисовка (смена события или действия) затирала бы то, что владелец
+  // уже набрал.
+  if (state.editing && state.editFill) {
+    const r = (data.rules || []).find(x => x.id === state.editing);
+    state.editFill = false;
+    if (r) {
+      trigger.value = r.trigger_type || trigger.value;
+      action.value = r.action_type || action.value;
+      document.getElementById('baTriggerValue').value = r.trigger_value || '';
+      document.getElementById('baName').value = r.name || '';
+      const fsel = document.getElementById('baFunnel');
+      if (r.action_type === 'subscribe_funnel') { if (fsel) fsel.value = String(r.action_value || ''); }
+      else text.value = r.action_value || '';
+      botAutoRender(1);
+    }
+  }
+}
+
+// Выход из режима правки: форма снова заводит НОВОЕ правило, и это видно
+// по её заголовку и кнопке, а не только по тому, что поля опустели.
+function botAutoCancelEdit() {
+  const state = window.__botAuto;
+  if (!state || !state.editing) return;
+  state.editing = 0;
+  state.editFill = false;
+  botAutoRender();
 }
 
 // kind: create — новое правило из формы; active — включить (arg 1) или
@@ -123,6 +157,15 @@ async function botAutoDo(kind, ruleId, arg) {
   const key = kind === 'create' ? 'new' : Number(ruleId);
   const rule = (data.rules || []).find(r => r.id === key);
   if (state.busy.has(key) || (kind !== 'create' && !rule)) return;
+  if (kind === 'edit') {
+    // Открыть правило в форме: ничего не отправляем, пока владелец не
+    // нажмёт «Сохранить изменения».
+    state.editing = rule.id;
+    state.editFill = true;
+    botAutoRender();
+    document.getElementById('baSave')?.scrollIntoView({block:'center'});
+    return;
+  }
   const base = '/api/miniapp/bot/' + state.botId + '/automation';
   const opts = {editorScope:state.scope, editorActive:state.current};
   state.busy.add(key);
@@ -141,6 +184,24 @@ async function botAutoDo(kind, ruleId, arg) {
       if (reply?.ok !== true || !reply.rule) throw new Error('Сервер не подтвердил правило. Обновите список.');
       data.rules = (data.rules || []).concat([reply.rule]);
       toast('Правило сохранено');
+    } else if (kind === 'save') {
+      const action = document.getElementById('baAction').value;
+      document.getElementById('baSave').disabled = true;
+      document.getElementById('baStatus').textContent = 'Сохраняем изменения…';
+      const reply = await api(base + '/' + rule.id, {...opts, method:'POST', body:JSON.stringify({
+        trigger_type:document.getElementById('baTrigger').value,
+        trigger_value:document.getElementById('baTriggerValue').value,
+        action_type:action,
+        action_value:action === 'subscribe_funnel' ? (document.getElementById('baFunnel')?.value || '') : document.getElementById('baText').value,
+        name:document.getElementById('baName').value.trim()})});
+      if (!state.current()) return;
+      if (reply?.ok !== true || !reply.rule) throw new Error('Сервер не подтвердил изменение. Обновите список.');
+      // Рисуем то, что ВЕРНУЛ сервер: обрезанное название или подчищенное
+      // значение иначе остались бы на экране в том виде, в каком их набрали.
+      data.rules = (data.rules || []).map(r => r.id === reply.rule.id ? reply.rule : r);
+      state.editing = 0;
+      state.editFill = false;
+      toast('Правило изменено');
     } else if (kind === 'active') {
       botAutoRender();
       const reply = await api(base + '/' + rule.id + '/active', {...opts, method:'POST', body:JSON.stringify({active:!!arg})});
@@ -157,10 +218,10 @@ async function botAutoDo(kind, ruleId, arg) {
     }
   } catch(error) {
     if (!state.current()) return;
-    const status = kind === 'create' && document.getElementById('baStatus');
+    const status = (kind === 'create' || kind === 'save') && document.getElementById('baStatus');
     if (status) status.textContent = errRu(error, 'Правило не сохранено. Повторите.');
     else toast(errRu(error, 'Не удалось изменить правило'));
-    if (kind === 'create') return;
+    if (kind === 'create' || kind === 'save') return;
   } finally {
     state.busy.delete(key);
     const save = document.getElementById('baSave');

@@ -909,7 +909,7 @@ async function openCloud() {
       <div id="cloudFiles"></div>
     </div>`;
     txt('cloudBody', head);
-    const {mountCloudCatalog} = await import('/miniapp/cloud_catalog.js');
+    const {mountCloudCatalog} = await import(new URL('cloud_catalog.js', document.baseURI));
     if (!current()) return;
     const catalog = mountCloudCatalog(document.getElementById('cloudFiles'), previous, {
       read:(...args)=>api(...args), current, bytes:n=>_cloudBytes(n), kind:n=>_cloudKind(n), icon:n=>_cloudIcon(n),
@@ -1215,9 +1215,9 @@ async function openUchReminders() {
     // Один массив на оба раздела: в обработчики уходит только индекс, а имя
     // контакта — внешний текст, которому в onclick не место.
     REM_ROWS = overdue.concat(upcoming);
-    REM_DEALS = listOf(d, 'deals');
-    REM_DEALS_FAILED = !!d.deals_failed;
-    if (!REM_ROWS.length && !REM_DEALS.length && !REM_DEALS_FAILED) {
+    _remDeals(listOf(d, 'deals'));
+    _remDealsFailed(!!d.deals_failed);
+    if (!REM_ROWS.length && !_remDeals().length && !_remDealsFailed()) {
       txt('remBody', empty('⏰','Напоминаний нет',
         'Напоминание ставится в карточке контакта — здесь собираются все, что скоро или уже просрочены',
         {label:'📇 К контактам', fn:'openContacts()'}));
@@ -1264,21 +1264,31 @@ function remRow(r, i, late) {
 // Приходили в Telegram с кнопками «Завтра / Через неделю / Снять», а на этом
 // экране их не было вовсе: владелец, который ведёт сделки, видел
 // «Напоминаний нет». Действия идут той же дверью, что и кнопки в боте.
-let REM_DEALS = [];
-let REM_DEALS_FAILED = false;
+// Состояние живёт на window, а не объявлением верхнего уровня: в модуле
+// экранов исполняемый при загрузке код запрещён
+// (tests/test_miniapp_app_modules_load_order), и такие строки попадают в
+// страницу первого открытия.
+function _remDeals(v) {
+  if (v !== undefined) window._REM_DEALS = v;
+  return window._REM_DEALS || [];
+}
+function _remDealsFailed(v) {
+  if (v !== undefined) window._REM_DEALS_FAILED = v;
+  return !!window._REM_DEALS_FAILED;
+}
 
 function _remDealsHtml() {
-  if (REM_DEALS_FAILED) {
+  if (_remDealsFailed()) {
     // Молчать нельзя: пустой раздел прочитался бы как «по сделкам тихо».
     return '<div class="sec" style="margin-top:8px">🤝 По сделкам</div>'
       + '<div style="margin:0 16px;color:var(--orange);font-size:var(--fs-sm)">'
       + '⚠️ Не удалось прочитать напоминания по сделкам. '
       + '<button class="btn btn-s" onclick="openUchReminders()">↺ Повторить</button></div>';
   }
-  if (!REM_DEALS.length) return '';
+  if (!_remDeals().length) return '';
   return '<div class="sec" style="margin-top:8px">🤝 По сделкам · '
-    + num(REM_DEALS.length) + '</div>'
-    + REM_DEALS.map((r, i) => _remDealRow(r, i)).join('');
+    + num(_remDeals().length) + '</div>'
+    + _remDeals().map((r, i) => _remDealRow(r, i)).join('');
 }
 
 function _remDealRow(r, i) {
@@ -1305,7 +1315,7 @@ function _remDealRow(r, i) {
 }
 
 function remDealOpen(i) {
-  const r = REM_DEALS[i];
+  const r = _remDeals()[i];
   if (!r || !Number(r.id)) return;
   // Доска со срезом «пора заняться»: карточки по id отдельного экрана нет,
   // а этот срез и есть то, из чего пришло напоминание.
@@ -1315,7 +1325,7 @@ function remDealOpen(i) {
 
 // days === 0 — снять напоминание совсем; иначе перенос на days дней.
 async function remDealAct(i, days) {
-  const r = REM_DEALS[i];
+  const r = _remDeals()[i];
   if (!r || !Number(r.id)) return;
   const body = days ? {days: days} : {clear: true};
   try {

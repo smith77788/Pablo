@@ -1746,6 +1746,8 @@ function _kwRender() {
       <div class="row-right" style="display:flex;gap:6px;align-items:center">
         <button class="btn ${paused ? 'btn-p' : 'btn-s'}" style="padding:5px 9px;font-size:var(--fs-sm)" aria-label="${paused ? 'Возобновить' : 'Приостановить'}"
           onclick="kwToggle(${Number(r.id)}, ${paused ? 1 : 0})">${paused ? '▶️' : '⏸'}</button>
+        <button class="btn btn-s" style="padding:5px 9px;font-size:var(--fs-sm)" aria-label="Изменить слова перехвата"
+          onclick="kwWords(${Number(r.id)}, '${escJs(kws.join(', '))}')">✏️</button>
         <button class="btn btn-s" style="padding:5px 9px;font-size:var(--fs-sm);color:var(--red)" aria-label="Удалить отслеживание"
           onclick="kwDelete(${Number(r.id)}, '${escJs(String(r.chat_title || r.chat_ref || ''))}')">🗑</button>
       </div>
@@ -1859,6 +1861,32 @@ async function submitKwWatcher() {
     toast('🎯 Перехват включён');
     loadKwWatchers();
   } catch (e) {
+    // 409 — не отказ, а развилка: этот чат уже ловится этим аккаунтом.
+    // Второй перехват того же чата давал бы двойные находки во «Входящих» и
+    // двойное чтение чата аккаунтом, поэтому предлагаем добавить слова туда.
+    if (e && e.status === 409 && e.body && e.body.watcher_id) {
+      const had = _kwParse(e.body.keywords);
+      const add = words.split(',').map(w => w.trim().toLowerCase()).filter(Boolean);
+      const fresh = add.filter(w => !had.some(h => String(h).toLowerCase() === w));
+      if (!fresh.length) {
+        err.textContent = 'Этот чат уже ловится этим аккаунтом с теми же словами';
+        return;
+      }
+      const yes = await askConfirm('Этот чат уже под перехватом на этом аккаунте.\n\nДобавить ' +
+        fresh.length + ' ' + plural(fresh.length, 'новое слово', 'новых слова', 'новых слов') +
+        ' в существующий перехват? Второй перехват того же чата читал бы его дважды.');
+      if (!yes) { err.textContent = 'Этот чат уже под перехватом на этом аккаунте'; return; }
+      try {
+        await api('/api/miniapp/keyword_watcher/' + Number(e.body.watcher_id) + '/keywords',
+          {method: 'POST', body: JSON.stringify({keywords: had.concat(fresh).join(', ')})});
+        closeKwModal();
+        toast('🎯 Слова добавлены в перехват');
+        loadKwWatchers();
+      } catch (e2) {
+        err.textContent = errRu(e2, 'Слова не добавились в существующий перехват');
+      }
+      return;
+    }
     err.textContent = errRu(e, 'Не удалось создать перехват');
   } finally {
     btn.disabled = false;
@@ -1872,6 +1900,26 @@ async function kwToggle(id, turnOn) {
     toast(turnOn ? '🟢 Ловит' : '⏸ Пауза');
     loadKwWatchers();
   } catch (e) { toast('⚠️ ' + errRu(e, 'Не удалось переключить перехват')); }
+}
+
+// Слова были единственной настройкой перехвата, которую нельзя было поправить:
+// опечатка означала «удалить и завести заново», а вместе с перехватом терялись
+// и пойманные им упоминания. Чат и аккаунт тут не меняются — это другой
+// перехват, и его заводят отдельно.
+async function kwWords(id, current) {
+  const said = await askPrompt('Слова перехвата',
+    {value: current, multiline: true,
+     placeholder: 'ищу подрядчика, нужен бот'});
+  if (said === null || said === undefined) return;
+  const want = String(said).trim();
+  if (!want) { toast('⚠️ Нужно хотя бы одно слово'); return; }
+  if (want === String(current || '').trim()) return;   // ничего не поменялось
+  try {
+    const r = await api(`/api/miniapp/keyword_watcher/${Number(id)}/keywords`,
+      {method: 'POST', body: JSON.stringify({keywords: want})});
+    toast('✏️ Слов в перехвате: ' + num((r.keywords || []).length));
+    loadKwWatchers();
+  } catch (e) { toast('⚠️ ' + errRu(e, 'Слова не изменены')); }
 }
 
 async function kwDelete(id, name) {
@@ -1919,7 +1967,7 @@ async function swarmRole(botId, cluster) {
 }
 
 async function swarmWeights() {
-  try { (await import('/miniapp/network_routing.js')).openRoutingWeights(); }
+  try { (await import(new URL('network_routing.js', document.baseURI))).openRoutingWeights(); }
   catch(e) { toast('⚠️ '+errRu(e, 'Раздел не загрузился')); }
 }
 

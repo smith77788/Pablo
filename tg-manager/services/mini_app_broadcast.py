@@ -309,6 +309,26 @@ def setup_routes(app: web.Application, pool) -> None:
             log.exception("broadcast_best_time uid=%d bot=%s", uid, bot_id)
             return _err("Не удалось посчитать время аудитории", 500)
 
+    async def broadcast_resend_preview(request: web.Request) -> web.Response:
+        """Скольким уйдёт повтор — ДО подтверждения. Только чтение.
+
+        GET /api/miniapp/broadcast/{bc_id}/resend/preview. Отбор берётся из
+        той же двери, что и сама отправка (broadcaster.undelivered_selection),
+        поэтому число в подтверждении и число в работе совпадают.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            bc_id = int(request.match_info["bc_id"])
+        except (KeyError, ValueError):
+            return _err("Неверный идентификатор рассылки", 400)
+        from services import broadcaster
+        res = await broadcaster.undelivered_preview(pool, uid, bc_id)
+        if not res.get("ok"):
+            return _err(res.get("error", "Ошибка"), res.get("code", 400))
+        return _json_resp(res)
+
     async def broadcast_resend(request: web.Request) -> web.Response:
         """Повторная отправка рассылки только НЕдоставленным получателям."""
         uid = _get_uid(request)
@@ -1412,6 +1432,8 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_post("/api/miniapp/broadcast", create_broadcast)
     app.router.add_get("/api/miniapp/broadcast/recipients", broadcast_recipients)
     app.router.add_get("/api/miniapp/broadcast/best_time", broadcast_best_time)
+    app.router.add_get("/api/miniapp/broadcast/{bc_id}/resend/preview",
+                       broadcast_resend_preview)
     app.router.add_post("/api/miniapp/broadcast/{bc_id}/resend", broadcast_resend)
     app.router.add_post("/api/miniapp/broadcast/ab_test", broadcast_ab_test)
     app.router.add_get("/api/miniapp/broadcast/{bc_id}/analytics", broadcast_analytics)

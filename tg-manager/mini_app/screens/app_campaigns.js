@@ -868,7 +868,7 @@ async function openBotWebhook(botId, botName) {
   root.textContent = 'Подготавливаем диагностику…';
   const path = '/api/miniapp/bot/' + botId + '/webhook';
   try {
-    const {mountBotDelivery} = await import('/miniapp/bot_delivery.js' + botDeliveryRetry);
+    const {mountBotDelivery} = await import(new URL('bot_delivery.js', document.baseURI) + botDeliveryRetry);
     if (!current()) return;
     await mountBotDelivery(root, {
       current,
@@ -946,7 +946,7 @@ function openRegCheckMore() {
 }
 
 async function regFollows() {
-  try { (await import('/miniapp/entity_follows.js')).openFollows(); }
+  try { (await import(new URL('entity_follows.js', document.baseURI))).openFollows(); }
   catch(e) { toast('⚠️ '+errRu(e, 'Раздел не загрузился')); }
 }
 

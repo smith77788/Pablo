@@ -77,7 +77,7 @@ async function plLoad() {
   if (!_PL_DATA) body.innerHTML = '<p role="status">Загрузка…</p>';
   try {
     const [data,{mountPlannerAgenda}] = await Promise.all([
-      api('/api/miniapp/planner?limit=' + (_PL_LIMIT || 30)), import('/miniapp/planner_agenda.js')
+      api('/api/miniapp/planner?limit=' + (_PL_LIMIT || 30)), import(new URL('planner_agenda.js', document.baseURI))
     ]);
     if (!live()) return;
     _PL_DATA = data;

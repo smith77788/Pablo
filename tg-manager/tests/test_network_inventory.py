@@ -17,7 +17,7 @@ ASSET = ROOT / "mini_app/network_inventory.js"
 def test_inventory_is_on_demand_and_bounded():
     html = miniapp_source()
     assert 'onclick="loadNetworkInventory(this)"' in html
-    assert "await import('/miniapp/network_inventory.js'" in html
+    assert "await import(new URL('network_inventory.js', document.baseURI)" in html
     assert not re.search(r"<(?:script|link)\b[^>]*network_inventory\.js", html)
     sw = (ASSET.parent / "sw.js").read_text(encoding="utf-8")
     assert ASSET.name not in sw
