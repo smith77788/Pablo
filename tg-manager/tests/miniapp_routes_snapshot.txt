@@ -1830,7 +1830,9 @@ POST /api/miniapp/inbox/{peer_user_id}/contact
 POST /api/miniapp/inbox/{peer_user_id}/opt_out
 POST /api/miniapp/inbox/{peer_user_id}/read
 POST /api/miniapp/inbox/{peer_user_id}/reply
+POST /api/miniapp/inbox/{peer_user_id}/snooze
 POST /api/miniapp/inbox/{peer_user_id}/telegram-compose
+POST /api/miniapp/inbox/{peer_user_id}/wake
 POST /api/miniapp/infra/copilot/snooze
 POST /api/miniapp/infra/pools/assign
 POST /api/miniapp/infra/pools/dissolve

@@ -397,6 +397,10 @@ async function openInboxThread(i) {
     out += _ibRefusalHtml(d.refusal, d.opted_out) + _ibOptOutHtml(t.peer_user_id, d.opted_out);
     // Разбор очереди «ждут ответа» подряд: из разговора — сразу к следующему
     // ждущему, без возврата в список и поиска глазами.
+    // «Вернусь позже»: единственным честным действием, кроме ответа, было
+    // «прочитано» — а это неправда, ответа не было. Отложенный разговор уходит
+    // из ждущих до срока и возвращается сам.
+    out += _ibSnoozeHtml(t);
     const nx = inboxNextWaiting(_ibRows, i);
     if (nx >= 0) {
       out += '<div style="padding:0 16px 16px"><button class="btn btn-s" style="width:100%" onclick="openInboxThread(' + nx + ')">' +
@@ -636,6 +640,16 @@ function _ibRefusalBadge(t) {
   return '';
 }
 
+// «Вернусь позже» — видно в строке и на вкладке «все», где отложенный остаётся:
+// иначе владелец решил бы, что человек забыт. Срок словами считает сервер
+// (services/inbox_snooze.until_words), чтобы бот и экран говорили одинаково.
+function _ibSnoozeBadge(t) {
+  if (!t || !t.snoozed_until) return '';
+  return ' <span style="font-size:var(--fs-xs);padding:1px 6px;border-radius:8px;'
+    + 'background:var(--sec-bg,rgba(127,127,127,.15));color:var(--hint)">⏰ '
+    + esc(t.snoozed_words || 'отложен') + '</span>';
+}
+
 function _ibRowsHtml(rows, base) {
   const from = Number(base || 0);
   return rows.map(function (t, k) {
@@ -654,7 +668,7 @@ function _ibRowsHtml(rows, base) {
           (t.intent_label ? ' <span style="font-size:var(--fs-xs);padding:1px 6px;border-radius:8px;background:var(--sec-bg,rgba(127,127,127,.15))">' +
             (IB_INTENT_ICON[t.intent] || '') + ' ' + esc(t.intent_label) + '</span>' : '') +
           (t.unread ? ' <span style="color:var(--accent);font-size:var(--fs-sm)">· ' + num(t.unread) + ' нов.</span>' : '') +
-          _ibRefusalBadge(t) + _ibNightHtml(t) + '</div>' +
+          _ibRefusalBadge(t) + _ibSnoozeBadge(t) + _ibNightHtml(t) + '</div>' +
         '<div class="row-val" style="font-size:var(--fs-sm);color:var(--hint)">' + esc(_ibWhen(t.last_at)) + '</div>' +
       '</div>' +
       '<div style="font-size:var(--fs-md);margin-top:2px;white-space:normal">' + esc(String(t.last_text || '').substring(0, 120)) + '</div>' +
@@ -1097,6 +1111,43 @@ function _ibOriginLine(o) {
 // Копирование — единственная честная дверь: copyToClipboard говорит
 // «скопировано» только тогда, когда это правда (встроенный браузер Telegram
 // даёт clipboard не всегда).
+// Кнопка откладывания в самой переписке: и чтобы отложить, и чтобы вернуть.
+function _ibSnoozeHtml(t) {
+  const pid = Number((t || {}).peer_user_id || 0);
+  if (!pid) return '';
+  if (t.snoozed_until) {
+    return '<div style="padding:0 16px 16px"><button class="btn btn-s" style="width:100%" '
+      + 'onclick="ibWake(' + pid + ')">⏰ Отложен · ' + esc(t.snoozed_words || '')
+      + ' — вернуть в ждущие</button></div>';
+  }
+  return '<div style="padding:0 16px 16px"><button class="btn btn-s" style="width:100%" '
+    + 'onclick="ibSnooze(' + pid + ')">⏰ Вернусь к этому позже</button></div>';
+}
+
+async function ibSnooze(pid) {
+  const period = await askChoice('Вернуться к разговору', [
+    {value: '3h', label: 'Через 3 часа', sub: 'сегодня же'},
+    {value: '1d', label: 'Завтра', sub: 'через сутки'},
+    {value: '3d', label: 'Через 3 дня', sub: ''},
+    {value: '7d', label: 'Через неделю', sub: ''},
+  ]);
+  if (!period) return;
+  try {
+    const d = await api('/api/miniapp/inbox/' + Number(pid) + '/snooze',
+      {method: 'POST', body: JSON.stringify({period: period})});
+    toast('⏰ Отложено · ' + (d.words || ''));
+    openInbox();
+  } catch (e) { toast('⚠️ ' + errRu(e, 'Разговор не отложен')); }
+}
+
+async function ibWake(pid) {
+  try {
+    await api('/api/miniapp/inbox/' + Number(pid) + '/wake', {method: 'POST'});
+    toast('⏳ Снова в ждущих');
+    openInbox();
+  } catch (e) { toast('⚠️ ' + errRu(e, 'Разговор не возвращён')); }
+}
+
 async function ibCopyDraft() {
   if (!_IB_DRAFT) { toast('⚠️ Черновика нет'); return; }
   await copyToClipboard(_IB_DRAFT, '📋 Черновик скопирован');
