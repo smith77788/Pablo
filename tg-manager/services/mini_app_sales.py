@@ -714,6 +714,12 @@ def setup_routes(app: web.Application, pool) -> None:
     # следующим тапом, и экран скажет, сколько осталось.
     _REMIND_BATCH = 50
 
+    def _reminders_halted(sent: int, failed: int, rest: str, status: int) -> web.Response:
+        # Пачка напоминаний остановлена посередине. Текст собран из счётчиков и
+        # русских фраз этого файла, не из исключения; счётчики уходят и полями.
+        return _json_resp({"error": f"Подтверждено отправок: {sent}. Отказов: {failed}. {rest}",
+                           "sent": sent, "failed": failed}, status=status)
+
     async def sp_payment_reminders(request):
         """Напомнить об оплате сразу по всем забытым счетам.
 
@@ -776,21 +782,22 @@ def setup_routes(app: web.Application, pool) -> None:
                                                       sales_orders.REMIND_EVERY_S, fail_closed=True)
                 except Exception:
                     log.warning("sp_payment_reminders: не подтверждена отметка uid=%d", uid)
-                    return _err(f"Подтверждено отправок: {sent}. Отказов: {failed}. "
-                                f"Защита от повтора недоступна; не начинали: {len(fresh) - idx}.", 503)
+                    return _reminders_halted(
+                        sent, failed, f"Защита от повтора недоступна; не начинали: {len(fresh) - idx}.", 503)
                 if not claimed:
                     recent += 1
                     continue
                 try:
                     ok = bool(await sales_orders.remind_payment(pool, _http, o))
                 except sales_orders.PaymentReminderDeferred:
-                    return _err(f"Подтверждено отправок: {sent}. Отказов: {failed}. "
-                                f"Telegram запросил паузу; остальные не начинали: {len(fresh) - idx - 1}.", 429)
+                    return _reminders_halted(
+                        sent, failed, f"Telegram запросил паузу; остальные не начинали: {len(fresh) - idx - 1}.", 429)
                 except Exception:
                     log.warning("sp_payment_reminders: нет квитанции uid=%d oid=%s", uid, o["id"])
-                    return _err(f"Подтверждено отправок: {sent}. Отказов: {failed}. "
-                                "Одна отправка не подтверждена; защита от повтора сохранена на текущее суточное окно. "
-                                f"Остальные не начинали: {len(fresh) - idx - 1}.", 409)
+                    return _reminders_halted(
+                        sent, failed,
+                        "Одна отправка не подтверждена; защита от повтора сохранена на текущее суточное окно. "
+                        f"Остальные не начинали: {len(fresh) - idx - 1}.", 409)
                 if ok:
                     sent += 1
                 else:
