@@ -7,8 +7,9 @@
 
 Теперь контакт и геоточка становятся обычной репликой и попадают в заказ, а
 файл уходит человеку в главного бота, клиент же слышит, что его увидели.
-Голосовое сначала расшифровывается, а в фото ищется товар из прайса
-(services/sales_senses); человеку уходит то, с чем бот не справился. Оплаченным
+Голосовое уходит человеку: в переданном оператору диалоге локальная
+расшифровка доступна по включению владельца (voice_to_work). Слова из записи
+не становятся обычной репликой внешнего ИИ продавца. Оплаченным
 по присланному чеку ничего не отмечается: это решает человек.
 """
 from __future__ import annotations
@@ -67,7 +68,7 @@ def reply_text(kind: str, *, awaiting_payment: bool, handed_off: bool) -> str:
     if handed_off:
         return ""
     if kind in ("voice", "video_note", "audio"):
-        return ("Передал ваше сообщение коллеге: сам я его не расслышал. "
+        return ("Сообщил коллеге о вашей записи. "
                 "Если напишете текстом, отвечу сразу.")
     if awaiting_payment and kind in ("photo", "document"):
         return "Спасибо, получил! Передал на проверку оплаты, напишем, как только подтвердим."
@@ -133,8 +134,8 @@ async def _copy_to(http, shop_token: str, main_token: str, person: int, kind: st
 async def intake(pool, http, token: str, bot_id: int, owner_id: int, chat_id: int,
                  msg: dict, bot_row: dict | None) -> str:
     """Вложение клиента. Возвращает реплику для обычного хода продавца (контакт,
-    геоточка, расшифровка голосового, подпись к файлу) или пусто: отвечать
-    больше не на что."""
+    геоточка, подпись к файлу) или пусто: обычный ход продавца не нужен.
+    Приватные расшифровки остаются вне этой реплики."""
     from services import bot_sales_persona as bsp
     text, media = as_text(msg), media_of(msg)
     caption = str(msg.get("caption") or "").strip()
@@ -149,12 +150,10 @@ async def intake(pool, http, token: str, bot_id: int, owner_id: int, chat_id: in
     seen = ""
     if not dialog.get("handed_off"):
         from services import sales_senses
-        # Голосовое — такая же реплика, как набранная (services/sales_senses).
-        words = await sales_senses.hear(http, token, int(owner_id), media,
-                                        int((msg.get(media[0]) or {}).get("duration") or 0)) \
-            if media[0] in sales_senses.VOICE_KINDS else None
-        if words:
-            return words
+        # The ordinary seller turn persists text and may send it to external AI.
+        # A private voice transcript must not enter that path. Existing
+        # operator/file fallback below remains, including opt-in local STT
+        # for a dialog already handed off.
         if media[0] == "photo" and not await _awaiting_payment(pool, bot_id, chat_id, owner_id):
             hits, seen = await sales_senses.look(pool, http, token, int(owner_id), persona, media, caption)
             if hits:

@@ -76,6 +76,12 @@ _FORBIDDEN_SNIPPETS = (
     ("pytest.mark.skip", "пропуск тестов"),
     ("noqa: autodev", "обход рамок агента"),
 )
+# PR #1471 (30.12): `@router.inline_query()` без фильтра в intent_engine,
+# чей роутер подключён раньше share_cards, перехватил бы все инлайн-запросы
+# бота. Новый обработчик без фильтра — отказ.
+_CATCH_ALL_RE = re.compile(
+    r"@\w*router\.(message|inline_query|callback_query|chosen_inline_result|"
+    r"business_message|channel_post)\(\s*\)")
 _SECRET_RE = re.compile(
     r"(sk-ant-[A-Za-z0-9_-]{10,}|sk-[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{20,}"
     r"|github_pat_[A-Za-z0-9_]{20,}|\d{8,10}:[A-Za-z0-9_-]{30,})")
@@ -256,6 +262,9 @@ def _forbidden(path: str, text: str) -> list[str]:
             for snippet, why in _FORBIDDEN_SNIPPETS if snippet in text]
     if _SECRET_RE.search(text):
         errs.append(f"{path}: похоже на секрет или токен")
+    for kind in _CATCH_ALL_RE.findall(text):
+        errs.append(f"{path}: обработчик @router.{kind}() без фильтра перехватит все апдейты "
+                    "этого типа, в том числе чужие обработчики, подключённые позже; нужен фильтр")
     return errs
 
 

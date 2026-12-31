@@ -8,6 +8,23 @@
 // срезами: каждый код со счётом, у повторяемых — «↺ Повторить N», у «без итога»
 // — «▶ Пустить остаток N». Повтор — новая операция только по этим целям.
 
+// Запрос страницы журнала со всеми срезами; код итога (R4) — `outcome`.
+function _opLogQuery(offset) {
+  let u = '/api/miniapp/operation/' + OPLOG_ID + '/log?limit=' + OPLOG_PAGE + '&offset=' + offset;
+  if (OPLOG_FILTER) u += '&status=' + encodeURIComponent(OPLOG_FILTER);
+  if (OPLOG_Q) u += '&q=' + encodeURIComponent(OPLOG_Q);
+  if (OPLOG_ACC) u += '&acc=' + OPLOG_ACC;
+  if (OPLOG_OUTC) u += '&outcome=' + encodeURIComponent(OPLOG_OUTC);
+  return u;
+}
+
+// Нажатие на код итога — список целей только с этим кодом; второе нажатие или
+// «Все коды» снимает отбор. «Без итога» строк журнала не имеет — не отбирается.
+function filterOpLogOutcome(code) {
+  OPLOG_OUTC = !code || OPLOG_OUTC === code ? '' : String(code);
+  return filterOpLog(OPLOG_FILTER);
+}
+
 function renderOpLogChips() {
   renderOpLogOutcomes();
   const box = document.getElementById('oplogChips');
@@ -46,9 +63,11 @@ function renderOpLogOutcomes() {
   const op = OPLOG_OP;
   // Со срезом, поиском или аккаунтом сервер считает коды по отобранным строкам,
   // а повтор берёт все цели кода: кнопка с числом среза обещала бы не то.
-  const whole = !OPLOG_FILTER && !OPLOG_Q && !OPLOG_ACC;
+  const whole = !OPLOG_FILTER && !OPLOG_Q && !OPLOG_ACC && !OPLOG_OUTC;
   const canRetry = whole && !!(op && String(op.id) === String(OPLOG_ID) && op.retry_targets_ok && opCanRetry(op));
-  box.innerHTML = '<div style="font-size:var(--fs-xs);color:var(--hint);margin:0 0 4px">Итог по целям</div>' +
+  const reset = OPLOG_OUTC
+    ? ' · <span class="sel-bar-link" role="button" tabindex="0" onclick="filterOpLogOutcome(\'\')">✕ Все коды</span>' : '';
+  box.innerHTML = '<div style="font-size:var(--fs-xs);color:var(--hint);margin:0 0 4px">Итог по целям' + reset + '</div>' +
     list.map(x => {
       const n = Number(x.n), rest = x.code === 'untouched';
       const btn = canRetry && x.retryable
@@ -56,7 +75,10 @@ function renderOpLogOutcomes() {
           + 'onclick="opLogRetryOutcome(\'' + escJs(x.code) + '\',' + n + ',this)">'
           + (rest ? '▶ Пустить остаток ' : '↺ Повторить ') + _opLogNum(n) + '</button>' : '';
       return '<div style="display:flex;align-items:center;gap:8px;min-height:32px;border-top:1px solid var(--sep)">'
-        + '<span style="flex:1;min-width:0">' + esc(x.label || x.code) + '</span>'
+        + (rest ? '<span style="flex:1;min-width:0">' + esc(x.label || x.code) + '</span>'
+          : '<span role="button" tabindex="0" aria-pressed="' + (OPLOG_OUTC === x.code) + '" style="flex:1;min-width:0;cursor:pointer'
+            + (OPLOG_OUTC === x.code ? ';font-weight:600;color:var(--accent)' : '') + '" onclick="filterOpLogOutcome(\'' + escJs(x.code) + '\')">'
+            + esc(x.label || x.code) + '</span>')
         + '<b style="font-variant-numeric:tabular-nums">' + _opLogNum(n) + '</b>' + btn + '</div>';
     }).join('');
 }

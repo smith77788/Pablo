@@ -238,7 +238,7 @@ SELECT l.tg_user_id, l.variant, l.sent_at, l.username,
                   AND m.peer_user_id = l.tg_user_id
                   AND m.msg_date > l.sent_at
                   AND m.msg_date < l.sent_at + INTERVAL '{WINDOW_DAYS} days')
- ORDER BY reply_at DESC NULLS LAST, l.id DESC
+ ORDER BY reply_at DESC NULLS LAST, l.id
  LIMIT $3 OFFSET $4
 """
 
@@ -326,22 +326,6 @@ def csv_rows(rows) -> list[list[str]]:
             csv_cell_reply(r.get("status"), bool(r.get("covered")), r.get("reply_at")),
         ])
     return out
-
-
-def cap_csv_rows(rows: list[list[str]], cap: int) -> list[list[str]]:
-    """Обрезать файл до `cap` строк и сказать об этом в самом файле.
-
-    `rows` берутся с запасом в одну строку: лишняя строка и есть признак, что
-    отправок больше. Тогда последней строкой идёт пояснение — владелец, который
-    считает по таблице, должен видеть, что в ней не все.
-    """
-    rows = list(rows or [])
-    if len(rows) <= cap:
-        return rows
-    width = len(CSV_HEADER)
-    note = (f"Файл неполный: сохранены {cap} самых новых отправок, "
-            "более ранние в него не вошли.")
-    return rows[:cap] + [[note] + [""] * (width - 1)]
 
 
 async def csv_for_campaign(pool, owner_id: int, campaign_id: int,

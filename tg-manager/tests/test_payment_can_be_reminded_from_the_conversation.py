@@ -9,19 +9,12 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from services import customer_orders as co
 from tests.miniapp_source import js_function
 
+from services import customer_orders as co
+
 ROOT = Path(__file__).resolve().parents[1]
-
-
-def _remind_body() -> str:
-    """Тело inboxRemindPayment по точным границам функции.
-
-    Срез фиксированной длины промахивается при первой правке выше: отрицательные
-    проверки («своих предохранителей нет») тогда молча становятся правдой
-    (tests/test_no_silently_disabled_guards.py)."""
-    return js_function("inboxRemindPayment")
+JS = (ROOT / "mini_app" / "screens" / "crm_inbox.js").read_text("utf-8")
 
 
 def _row(**kw):
@@ -52,32 +45,45 @@ def test_без_неоплаченного_счёта_номера_заказа_
 
 
 def test_кнопка_появляется_только_при_неоплаченном_счёте():
-    body = js_function("_ibOrdersLine")
+    i = JS.index("function _ibOrdersLine(o)")
+    body = JS[i:i + 1800]
     assert "Number(o.waiting_order_id || 0)" in body
     assert "inboxRemindPayment(" in body
 
 
 def test_отправка_идёт_уже_существующей_дверью():
-    body = _remind_body()
+    # Границы самой функции, а не окно в 1200 знаков: сдвиг кода не должен
+    # молча выключить отрицательные проверки.
+    body = js_function("inboxRemindPayment")
+    assert body
     assert "'/api/miniapp/sales/order/' + id + '/payment_reminder'" in body
     assert "method: 'POST'" in body
 
 
 def test_перед_отправкой_спрашивают():
-    body = _remind_body()
+    # Границы самой функции, а не окно в 1200 знаков: сдвиг кода не должен
+    # молча выключить отрицательные проверки.
+    body = js_function("inboxRemindPayment")
+    assert body
     assert "askConfirm(" in body
     # Подтверждение обязано стоять ДО похода на сервер.
     assert body.index("askConfirm(") < body.index("api(")
 
 
 def test_отказ_сервера_возвращает_кнопку_и_говорит_словами():
-    body = _remind_body()
+    # Границы самой функции, а не окно в 1200 знаков: сдвиг кода не должен
+    # молча выключить отрицательные проверки.
+    body = js_function("inboxRemindPayment")
+    assert body
     assert "errRu(e)" in body, "причину отказа читает человек, а не консоль"
     assert "btn.disabled = false" in body, "после отказа тап должен быть возможен"
 
 
 def test_экран_не_заводит_своих_предохранителей():
-    body = _remind_body()
+    # Границы самой функции, а не окно в 1200 знаков: сдвиг кода не должен
+    # молча выключить отрицательные проверки.
+    body = js_function("inboxRemindPayment")
+    assert body
     # Сутки молчания, проверку оплаты и принадлежность заказа держит сервер.
     for forbidden in ("notify_dedup", "localStorage", "Date.now()"):
         assert forbidden not in body, forbidden
