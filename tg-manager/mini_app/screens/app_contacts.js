@@ -248,8 +248,8 @@ async function downloadVaultExport(fmt, chatId) {
   toast('⬇️ Готовлю экспорт…');
   const path = vaultPath('/api/miniapp/vault/export?format='+fmt + (chatId!=null ? '&chat_id='+chatId : ''));
   try {
-    let r = await fetch(path, {headers:{'Authorization':'Bearer '+TK}});
-    if (r.status === 401) { await _reAuth(); r = await fetch(path, {headers:{'Authorization':'Bearer '+TK}}); }
+    let r = await fetch(path, {cache:'no-store',headers:{'Authorization':'Bearer '+TK}});
+    if (r.status === 401) { await _reAuth(); r = await fetch(path, {cache:'no-store',headers:{'Authorization':'Bearer '+TK}}); }
     // Было «Экспорт 500» — номер кода человеку ничего не говорит.
     if (!r.ok) throw new Error(_errText(r, null, 'Не удалось выгрузить файл — попробуйте позже'));
     const blob = await r.blob();

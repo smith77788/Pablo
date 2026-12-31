@@ -31,8 +31,16 @@ _INLINE_SAFE_MIME = frozenset({
 })
 
 
+async def _vault_private_response(request: web.Request, response: web.StreamResponse) -> None:
+    # A browser's private HTTP cache can reuse the same URL across Authorization
+    # changes. Every archive response must pass the current owner/session check.
+    if request.path.startswith("/api/miniapp/vault/"):
+        response.headers["Cache-Control"] = "private, no-store"
+
+
 def setup_routes(app: web.Application, pool) -> None:
     """Регистрирует маршруты «Хранилища» на общем приложении мини-аппа."""
+    app.on_response_prepare.append(_vault_private_response)
     # Общие помощники живут в mini_app_api, а он импортирует этот модуль —
     # импорт сверху дал бы цикл. К моменту вызова mini_app_api уже загружен.
     from services import owner_reason as _owner_reason
@@ -361,6 +369,7 @@ def setup_routes(app: web.Application, pool) -> None:
                 "Content-Disposition": f'attachment; filename="vault_export.{ext}"',
                 "X-Export-Truncated": "1" if data.get("truncated") else "0",
                 "X-Export-Count": str(data.get("exported", 0)),
+                "Cache-Control": "private, no-store",
             })
 
     async def vault_search(request: web.Request) -> web.Response:
@@ -461,7 +470,7 @@ def setup_routes(app: web.Application, pool) -> None:
                 # Браузер не должен передумывать насчёт типа сам: иначе
                 # «текстовый» файл с разметкой внутри он покажет как страницу.
                 "X-Content-Type-Options": "nosniff",
-                "Cache-Control": "private, max-age=300",
+                "Cache-Control": "private, no-store",
             },
         )
 

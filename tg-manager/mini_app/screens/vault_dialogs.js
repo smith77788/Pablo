@@ -579,7 +579,7 @@ async function openVaultMedia(msgId) {
   ov.innerHTML = '<div style="color:#fff;font-size:var(--fs-base)">⏳ Загружаю вложение…</div>';
   try {
     const r = await fetchT(vaultPath('/api/miniapp/vault/media/' + VAULT_CHAT + '/' + msgId),
-                           { headers: { 'Authorization': 'Bearer ' + TK } });
+                           { cache:'no-store', headers: { 'Authorization': 'Bearer ' + TK } });
     if (!current()) return;
     if (!r.ok) {
       let msg = 'Не удалось получить файл';
