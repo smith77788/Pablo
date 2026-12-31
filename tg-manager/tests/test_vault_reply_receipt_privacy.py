@@ -56,7 +56,7 @@ def local_app(monkeypatch):
 def assert_private(body, caplog):
     assert MARKER not in str(body)
     for rec in caplog.records:
-        if rec.name in ("services.mini_app_api", "services.vault_service"):
+        if rec.name in (api.__name__, "services.vault_service"):
             assert not rec.exc_info
             assert all(secret not in rec.getMessage() for secret in (MARKER, str(OWNER), str(PEER), CONN))
 
