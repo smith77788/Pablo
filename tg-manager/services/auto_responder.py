@@ -2450,9 +2450,65 @@ async def _handle_my_chat_member(pool, bot_id: int, upd: dict, vl_signal) -> Non
 
 async def run(pool: asyncpg.Pool, http: aiohttp.ClientSession, main_bot=None) -> None:
     global _inactivity_sweep_task, _sales_followup_task, _cloud_reconcile_task
-    _inactivity_sweep_task = asyncio.create_task(run_inactivity_sweep(pool, http))
-    _sales_followup_task = asyncio.create_task(run_sales_followup_sweep(pool, http))
-    _cloud_reconcile_task = asyncio.create_task(run_cloud_reconcile_sweep(pool))
+    # Each invocation owns these sweeps. Main's shutdown waits for run(),
+    # not for detached asyncio tasks; leaving them behind can query a closed
+    # PostgreSQL pool after a deploy or leader handover.
+    owned: list[asyncio.Task] = []
+
+    def start_owned(coro):
+        try:
+            task = asyncio.create_task(coro)
+        except BaseException:
+            # A failed task creation never took ownership of the coroutine.
+            coro.close()
+            raise
+        owned.append(task)
+        return task
+
+    try:
+        _inactivity_sweep_task = start_owned(run_inactivity_sweep(pool, http))
+        _sales_followup_task = start_owned(run_sales_followup_sweep(pool, http))
+        _cloud_reconcile_task = start_owned(run_cloud_reconcile_sweep(pool))
+        await _run_poll_loop(pool, http, main_bot)
+    finally:
+        for task in owned:
+            if not task.done():
+                task.cancel()
+        # Await the actual cleanup, not just the cancellation request. Never
+        # touch another invocation's tasks if a newer lifecycle owns them.
+        interrupted = None
+        joined = asyncio.gather(*owned, return_exceptions=True)
+        try:
+            while True:
+                try:
+                    results = await asyncio.shield(joined)
+                    break
+                except asyncio.CancelledError as exc:
+                    # Repeated cancellation of the parent must not cancel
+                    # the already-running child finalizers a second time.
+                    if joined.cancelled():
+                        raise
+                    if interrupted is None:
+                        interrupted = exc
+            for result in results:
+                if isinstance(result, Exception):
+                    try:
+                        log.warning("auto_responder: ошибка при остановке цикла (%s)",
+                                    type(result).__name__)
+                    except Exception:
+                        pass
+        finally:
+            if _inactivity_sweep_task in owned:
+                _inactivity_sweep_task = None
+            if _sales_followup_task in owned:
+                _sales_followup_task = None
+            if _cloud_reconcile_task in owned:
+                _cloud_reconcile_task = None
+        if interrupted is not None:
+            raise interrupted
+
+
+async def _run_poll_loop(pool: asyncpg.Pool, http: aiohttp.ClientSession, main_bot=None) -> None:
     # Stagger startup — don't hammer DB immediately alongside other services
     await asyncio.sleep(10)
     _cycle = 0

@@ -62,7 +62,8 @@ def setup_routes(app: web.Application, pool: Any) -> None:
             except LabError as e:
                 return _err(str(e), 400)
             except Exception as exc:
-                log.exception("doclab %s uid=%s", fn.__name__, uid)
+                # Exception text (including database detail) can contain private material.
+                log.error("doclab %s failed (%s)", fn.__name__, owner_reason.classify(exc).code)
                 return owner_reason.response(exc)
         return _lab_route
 

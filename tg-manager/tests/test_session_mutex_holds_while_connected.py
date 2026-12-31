@@ -213,6 +213,9 @@ def test_the_self_managed_check_registers_its_holder():
     assert "_note_session_holder" in src, (
         "коннект проверки статуса не регистрирует держателя мьютекса"
     )
-    assert "_release_session(_skey, client)" in src, (
+    # Подключившись, проверка освобождает с клиентом (опоздавший release не
+    # снимет чужой замок); не подключившись — без клиента: её запись слепая,
+    # а освобождение с клиентом слепую запись не снимает (_release_session).
+    assert "_release_session(_skey, client if holder_noted else None)" in src, (
         "освобождение неименное — опоздавший release снимет чужой замок"
     )
