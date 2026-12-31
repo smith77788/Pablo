@@ -52,6 +52,7 @@ def setup_routes(app: web.Application, pool) -> None:
         _json_resp,
         _list_limit,
         _list_offset,
+        _owner_ru,
         _page_meta,
         _resolve_bot_username,
         _vault_export_html,
@@ -517,7 +518,7 @@ def setup_routes(app: web.Application, pool) -> None:
         res = _v.reply_receipt(res)
         if not res.get("ok"):
             if res.get("code"):
-                return _json_resp({"error": res["error"], "code": res["code"]}, res["status"])
+                return _json_resp({"error": _owner_ru(res["error"]), "code": res["code"]}, res["status"])
             return _err(res.get("error") or "Не отправлено", 400)
         response = {"ok": True, "message_id": res.get("message_id")}
         if res.get("archive_recorded") is False:
