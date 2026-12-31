@@ -128,7 +128,10 @@ def test_doclab_signed_route_keeps_reason_without_private_metadata(monkeypatch, 
             assert await response.json() == {"error": reason.message, "code": reason.code}
     asyncio.run(go())
     assert calls == [owner]
-    messages = [r.getMessage() for r in caplog.records if "doclab" in r.getMessage()]
+    # Журнал доступа aiohttp тоже содержит «doclab» (это путь запроса) и
+    # попадает в caplog, если соседний тест поднял уровень логирования.
+    messages = [r.getMessage() for r in caplog.records
+                if r.name != "aiohttp.access" and "doclab" in r.getMessage()]
     assert messages == [f"doclab lab_list failed ({expected[1]})"]
     assert PRIVATE not in caplog.text and str(owner) not in caplog.text
     assert not any(record.exc_info for record in caplog.records)
