@@ -128,6 +128,9 @@ async def summarize(pool, owner_id: int, op_type: str, params: dict, *,
             blocked = str(policy.get("reason") or "Этот тип операций сейчас на паузе ради безопасности флота")
     except Exception:
         log.debug("op_preview: immunity check unavailable for %s", op_type, exc_info=True)
+    forecast = await _forecast(pool, owner_id, op_type, int(total_items or 0), accounts)
+    if forecast:
+        lines.extend(forecast.pop("lines"))
     return {
         "preview": True,
         "op_type": op_type,
@@ -137,8 +140,50 @@ async def summarize(pool, owner_id: int, op_type: str, params: dict, *,
         "accounts": accounts,
         "scheduled_for": _iso(scheduled_for),
         "blocked": blocked,
+        "forecast": forecast,
         "lines": lines,
     }
+
+
+def _minutes_ru(m: int) -> str:
+    if m < 1:
+        return "меньше минуты"
+    if m < 60:
+        return f"{m} мин"
+    h, rest = divmod(m, 60)
+    return f"{h} ч" + (f" {rest} мин" if rest else "")
+
+
+async def _forecast(pool, owner_id: int, op_type: str, items: int, accounts: int) -> dict | None:
+    """Сколько займёт и сколько, вероятно, не выйдет (ТЗ, разделы 05 и 11).
+
+    Прогноз давно считал intelligence_engine.predict_operation (история ваших
+    запусков этого типа и темп аккаунтов), но в подтверждение запуска он не
+    доходил. Только чтение; если прогноз не успел или упал — строк нет, а
+    подтверждение работает как раньше.
+    """
+    if items <= 0:
+        return None
+    try:
+        import asyncio
+
+        from services import intelligence_engine
+        p = await asyncio.wait_for(
+            intelligence_engine.predict_operation(pool, owner_id, op_type, items, accounts or None), 2.5)
+    except Exception:
+        log.debug("op_preview: forecast unavailable for %s", op_type, exc_info=True)
+        return None
+    lo, hi = int(p.estimated_minutes_min or 0), int(p.estimated_minutes_max or 0)
+    est = int(p.estimated_minutes or 0)
+    when = _minutes_ru(est) if lo == hi or not hi else f"{_minutes_ru(lo)} – {_minutes_ru(hi)}"
+    basis = "по вашим прошлым запускам" if p.confidence in ("medium", "high") else "грубо, истории запусков мало"
+    lines = [f"Займёт: около {when} ({basis})"]
+    fail = int(p.expected_failed_items or 0)
+    if fail > 0:
+        lines.append(f"Может не выйти: около {fail} из {items}. Их можно будет повторить из карточки операции")
+    return {"minutes": est, "minutes_min": lo, "minutes_max": hi,
+            "success_probability": round(float(p.success_probability or 0), 3),
+            "expected_failed": fail, "confidence": p.confidence, "lines": lines}
 
 
 def _route_of(request: web.Request) -> str | None:
