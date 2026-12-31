@@ -47,7 +47,7 @@ class StateReceiptTests(unittest.IsolatedAsyncioTestCase):
                       fetchrow=AsyncMock(return_value=row(pinned=True)),
                       fetchval=AsyncMock(return_value=None))
         self.capture = Capture()
-        for logger in (logging.getLogger("services.mini_app_api"), logging.getLogger("services.vault_dialogs")):
+        for logger in (logging.getLogger(api.__name__), logging.getLogger("services.vault_dialogs")):
             prev = logger.level
             logger.setLevel(logging.DEBUG)
             logger.addHandler(self.capture)
