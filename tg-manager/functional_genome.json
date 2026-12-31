@@ -10778,6 +10778,7 @@
    ],
    "api": [
     "/api/miniapp/gifts",
+    "/api/miniapp/gifts/reports",
     "/api/miniapp/gifts/scan"
    ]
   },

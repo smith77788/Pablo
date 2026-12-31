@@ -392,6 +392,7 @@ GET /api/miniapp/ghost
 GET /api/miniapp/ghost/{profile_id}
 GET /api/miniapp/gifts
 GET /api/miniapp/gifts/recipients
+GET /api/miniapp/gifts/reports
 GET /api/miniapp/global_presence
 GET /api/miniapp/global_presence/existing_channels
 GET /api/miniapp/global_presence/{plan_id}
@@ -1058,6 +1059,7 @@ HEAD /api/miniapp/ghost
 HEAD /api/miniapp/ghost/{profile_id}
 HEAD /api/miniapp/gifts
 HEAD /api/miniapp/gifts/recipients
+HEAD /api/miniapp/gifts/reports
 HEAD /api/miniapp/global_presence
 HEAD /api/miniapp/global_presence/existing_channels
 HEAD /api/miniapp/global_presence/{plan_id}

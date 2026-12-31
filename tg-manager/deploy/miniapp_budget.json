@@ -13,7 +13,7 @@
   "screens/admin_insights.js": 1537,
   "screens/agent_bridge.js": 3177,
   "screens/app_accounts.js": 24324,
-  "screens/app_bot_people.js": 15501,
+  "screens/app_bot_people.js": 16269,
   "screens/app_bot_tools.js": 28416,
   "screens/app_campaigns.js": 25600,
   "screens/app_channels.js": 14592,
@@ -145,5 +145,5 @@
   "screens/widgets.js": 7779,
   "screens/workflow_map.js": 4567
  },
- "total": 1339904
+ "total": 1340672
 }
