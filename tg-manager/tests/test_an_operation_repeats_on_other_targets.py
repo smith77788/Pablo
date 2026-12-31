@@ -59,5 +59,5 @@ def test_the_copy_screen_offers_other_ecosystems_and_counts_before_launch():
 
     js = miniapp_everything()
     assert "'_select'] = {ecosystem: eco}" in js
-    assert "targetScopeCount({kind: window._OPC_RETARGET, ecosystem: id})" in js
+    assert "select: {kind: window._OPC_RETARGET, ecosystem: id}" in js and "/api/miniapp/targets/resolve" in js
     assert '"retarget": (_opv.retarget_field(params) or (None, None))[1]' in SRC
