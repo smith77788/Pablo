@@ -73,6 +73,8 @@ async def test_crashed_poll_is_logged_and_released(caplog):
 def test_run_loop_does_not_wait_for_all_bots():
     import inspect
 
-    src = inspect.getsource(ar.run)
+    # Главный цикл опроса живёт в _run_poll_loop; run() только владеет
+    # фоновыми проходами.
+    src = inspect.getsource(ar._run_poll_loop)
     assert "_launch_polls(" in src
     assert "_poll_one(" not in src, "проход снова ждёт каждого бота"
