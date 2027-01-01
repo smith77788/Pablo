@@ -443,7 +443,7 @@ async def _other_pool(pool, owner_id: int, acc_ids: list[int], pressure: dict | 
         from services import infra_pressure
         pools = await asyncio.wait_for(infra_pressure.compute_pool_pressure(pool, owner_id), 2.0)
         rows = await pool.fetch(
-            "SELECT DISTINCT COALESCE(pool_name, 'default') AS p FROM tg_accounts "
+            "SELECT DISTINCT COALESCE(pool, 'default') AS p FROM tg_accounts "
             "WHERE owner_id=$1 AND id = ANY($2::bigint[])", owner_id, acc_ids)
         mine = {r["p"] for r in rows}
     except Exception:
