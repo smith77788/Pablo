@@ -89,6 +89,12 @@ def source_kind(source: str | None) -> str:
     s = source or ""
     if s == "cchannel":
         return "канал"
+    if s == "cinsta":
+        return "Instagram"
+    if s.startswith("cguide"):
+        return "страница сайта"
+    if s == "cpricing":
+        return "страница цен"
     return {"p": "пост", "d": "менеджер продаж", "c": "кампания"}.get(s[:1], "без метки")
 
 
