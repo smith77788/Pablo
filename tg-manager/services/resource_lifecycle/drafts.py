@@ -206,6 +206,13 @@ async def claim(pool, owner_id: int, ref: int, slot: datetime) -> dict | None:
                 "WHERE d.ref=$1 AND d.owner_id=$2 AND d.status='approved' "
                 "AND (d.publish_after IS NULL OR d.publish_after <= $3) "
                 "ORDER BY d.publish_after NULLS LAST, d.id FOR UPDATE OF d SKIP LOCKED", ref, owner_id, slot):
+            if len(staging.visible_text(row["body"])) > staging.TEXT_LIMIT:
+                # Одобрен до лимита 50 символов: целиком не выйдет, молча резать одобренное нельзя.
+                await conn.execute(
+                    "UPDATE rl_drafts SET status='draft', approval_hash=NULL, context_hash=NULL, updated_at=now(), "
+                    "note=$2 WHERE id=$1", row["id"],
+                    f"Длиннее {staging.TEXT_LIMIT} символов: пост фермы короче. Сократите и одобрите снова")
+                continue
             if row["approval_hash"] == staging.approval_hash(row["body"], values):
                 await conn.execute("UPDATE rl_drafts SET status='sending', updated_at=now() WHERE id=$1", row["id"])
                 return {"id": row["id"], "text": row["body"]}
