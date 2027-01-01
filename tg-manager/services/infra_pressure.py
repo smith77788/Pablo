@@ -40,10 +40,12 @@ def pressure_level(score: int) -> tuple[str, str]:
     return ("🔴", "Критическая")
 
 
-async def compute_pressure(pool: asyncpg.Pool, owner_id: int) -> dict:
-    """Compute Infrastructure Pressure Score for owner. Returns dict with score + breakdown."""
+async def compute_pressure(pool: asyncpg.Pool, owner_id: int, *, cache: bool = True) -> dict:
+    """Compute Infrastructure Pressure Score for owner. Returns dict with score + breakdown.
+
+    cache=False — только чтение (предпросмотр запуска ничего не пишет)."""
     try:
-        return await _compute(pool, owner_id)
+        return await _compute(pool, owner_id, cache=cache)
     except Exception as e:
         log.warning("infra_pressure compute failed owner=%d: %s", owner_id, e)
         return {
@@ -55,7 +57,7 @@ async def compute_pressure(pool: asyncpg.Pool, owner_id: int) -> dict:
         }
 
 
-async def _compute(pool: asyncpg.Pool, owner_id: int) -> dict:
+async def _compute(pool: asyncpg.Pool, owner_id: int, *, cache: bool = True) -> dict:
     # Три выборки независимы — идут разом, а не по очереди; каждая по-прежнему
     # глушит свой сбой отдельно, чтобы одна не ломала весь балл.
     acc_rows, queue_rows, proxy_rows = await asyncio.gather(
@@ -186,7 +188,8 @@ async def _compute(pool: asyncpg.Pool, owner_id: int) -> dict:
 
     # Cache the result
     try:
-        await _db.save_pressure_cache(pool, owner_id, score, breakdown)
+        if cache:
+            await _db.save_pressure_cache(pool, owner_id, score, breakdown)
     except Exception as e:
         log.warning("infra_pressure: cache save failed owner=%d: %s", owner_id, e)
 

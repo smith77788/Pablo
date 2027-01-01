@@ -4,8 +4,8 @@
  "checked_on": "2027-01-01",
  "untraced_sections": {},
  "floor": {
-  "done": 22,
-  "partial": 17
+  "done": 26,
+  "partial": 15
  },
  "items": [
   {
@@ -236,15 +236,15 @@
   {
    "section": "Infrastructure pressure & health",
    "requirement": "slow down",
-   "status": "partial",
+   "status": "done",
    "ru": "Замедлиться",
    "anchors": [
     {
-     "file": "services/ecosystem_brain.py",
-     "has": "\"Снизьте интенсивность операций или добавьте аккаунты\""
+     "file": "services/op_preview.py",
+     "has": "Совет: флот сейчас под высокой нагрузкой"
     }
    ],
-   "note": "Совет есть в рекомендациях экосистемы, в подтверждении запуска нет."
+   "note": "При высоком давлении предпросмотр советует запустить позже или меньшей частью."
   },
   {
    "section": "Infrastructure pressure & health",
@@ -262,18 +262,15 @@
   {
    "section": "Infrastructure pressure & health",
    "requirement": "exclude unstable assets",
-   "status": "partial",
+   "status": "done",
    "ru": "Исключить нестабильные",
    "anchors": [
     {
      "file": "services/op_preview.py",
-     "has": "Не готовы сейчас: {n} из {len(acc_ids)} аккаунтов"
+     "has": "Совет: неготовые аккаунты лучше убрать из выбора или починить до запуска"
     }
    ],
-   "note": "Предпросмотр называет неготовые аккаунты; совет убрать их — в PR #1503.",
-   "open_pr": [
-    1503
-   ]
+   "note": "Предпросмотр называет неготовые аккаунты и советует убрать их или починить."
   },
   {
    "section": "Infrastructure pressure & health",
@@ -316,11 +313,14 @@
   {
    "section": "Infrastructure pressure & health",
    "requirement": "split large wave",
-   "status": "missing",
+   "status": "done",
    "ru": "Разбить большую волну",
-   "note": "Совет запустить сначала на части целей — в PR #1503.",
-   "open_pr": [
-    1503
+   "note": "При прогнозе многих неудач предпросмотр советует запустить сначала на части целей.",
+   "anchors": [
+    {
+     "file": "services/op_preview.py",
+     "has": "Запустите сначала на части целей"
+    }
    ]
   },
   {
@@ -406,9 +406,15 @@
   {
    "section": "Operation forecasting",
    "requirement": "pressure level",
-   "status": "missing",
+   "status": "done",
    "ru": "Уровень давления",
-   "note": "Предпросмотр не называет давление на флот."
+   "note": "Предпросмотр называет давление на флот с «Умеренной» и главную причину — тем же расчётом, что экран «Инфраструктура», только чтением.",
+   "anchors": [
+    {
+     "file": "services/op_preview.py",
+     "has": "pressure = await _pressure(pool, owner_id)"
+    }
+   ]
   },
   {
    "section": "Infrastructure awareness",
