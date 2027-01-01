@@ -1,11 +1,11 @@
-"""Контроль качества продаж и память о людях снова читают переписку моделью.
+"""Контроль качества продаж и память о людях: независимые границы доступа.
 
 27.12.2026 переписку закрыли от внешних моделей, своей модели на сервере нет:
 разбор диалогов продавца шёл только по признакам, переигровка правки не
 проводилась вовсе, а память брала лишь «меня зовут…» и «я из…». Владелец
 28.12 на вопрос о них ответил «Уже должны быть открыты» (решение одной
-точкой — ai_gateway.DIALOG_AI_EXTERNAL). Локальный контур, если решение
-вернут, проверяет tests/test_sales_dialogue_private_boundary.py.
+точкой — ai_gateway.DIALOG_AI_EXTERNAL). Для смешанной переписки QC и
+переигровки независимо требуют проверенного локального маршрута.
 
 Диалоги — синтетические, реальных клиентов здесь нет.
 """
@@ -34,7 +34,7 @@ def test_the_owner_decision_opens_quality_control_and_memory():
     assert ai_gateway.DIALOG_AI_EXTERNAL is True and ai_gateway.dialog_ai_allowed() is True
 
 
-def test_quality_control_asks_the_model_with_the_whole_dialog(monkeypatch):
+def test_quality_control_asks_only_a_verified_local_model_with_the_dialog(monkeypatch):
     seen = {}
 
     async def chat(messages, **kw):
@@ -42,20 +42,22 @@ def test_quality_control_asks_the_model_with_the_whole_dialog(monkeypatch):
         return ai_gateway.AiReply(text=json.dumps({
             "verdict": "lost", "reason": "Бот не знал про бежевую ткань антикоготь, клиент ушёл.",
             "question": "Есть ли диван в бежевой ткани антикоготь?", "answer": ""}, ensure_ascii=False))
+    monkeypatch.setattr(ai_gateway, "local_model_available", lambda: True)
     monkeypatch.setattr(ai_gateway, "chat", chat)
     v = _run(sales_qc.review(None, 42, {"history": HIST, "signals": ["заглушка вместо ответа"]}))
-    assert seen["local_only"] is False
+    assert seen["local_only"] is True and v["source"] == "local_model"
     assert "антикоготь" in seen["prompt"] and "в другом месте" in seen["prompt"]
     assert v["kind"] == "lost" and "антикоготь" in v["question"]
 
 
 def test_quality_control_falls_back_to_rules_when_the_model_is_silent(monkeypatch):
     async def chat(messages, **kw):
-        return ai_gateway.AiReply(providers=["groq"], errors=["groq: limit"])
+        return ai_gateway.AiReply(privacy_blocked=True, errors=["local unavailable"])
+    monkeypatch.setattr(ai_gateway, "local_model_available", lambda: True)
     monkeypatch.setattr(ai_gateway, "chat", chat)
     v = _run(sales_qc.review(None, 42, {"history": HIST, "signals": ["заглушка вместо ответа"],
                                          "fallback": "Уточню у менеджера и вернусь с ответом"}))
-    assert v is None or v["kind"] in sales_qc.KINDS + ("ok",)
+    assert v["kind"] == "wrong" and v["source"] == "rules"
 
 
 def test_memory_takes_what_rules_cannot_see(monkeypatch):
@@ -94,13 +96,17 @@ def test_replay_of_a_fix_runs_with_the_model(monkeypatch):
         return ai_gateway.AiReply(text="")
 
     async def persona(*a):
-        return {"name": "Fixture", "owner_id": 42}
+        return {"name": "Fixture", "owner_id": 42, "id": 1}
 
     async def replay(history, q, *, manager, customer):
         await customer([{"role": "user", "content": "привет"}])
         return None
+    monkeypatch.setattr(ai_gateway, "local_model_available", lambda: True)
     monkeypatch.setattr(ai_gateway, "chat", chat)
     monkeypatch.setattr(bsp, "get_persona", persona)
     monkeypatch.setattr(sales_replay, "replay", replay)
-    assert _run(sales_replay.check(None, 42, 1, HIST, 2, "q", "a")) is None
-    assert calls == [False], "переигровка не проводилась: модель не спросили"
+    class Pool:
+        async def fetchval(self, *_):
+            return 2  # owner/persona-scoped proposed candidate
+    assert _run(sales_replay.check(Pool(), 42, 1, HIST, 2, "q", "a")) is None
+    assert calls == [True], "переигровка допускает только локальную модель"

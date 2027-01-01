@@ -884,20 +884,26 @@ def strip_legacy_seal(text: str) -> str:
 
 
 # ── Генерация ответа ──────────────────────────────────────────────────────────
-async def _run_completion(persona: dict, messages: list[dict]) -> tuple[str | None, dict]:
+async def _run_completion(persona: dict, messages: list[dict], *,
+                          force_local: bool = False) -> tuple[str | None, dict]:
     """Один ответ через единый AI-шлюз (services/ai_gateway): маршрут для живого
     клиента, паузы по лимитам и учёт расхода на владельца. Общая логика для
     generate_reply и диагностики. Возвращает (text|None, info), где info =
     {providers:[имена], provider, model, errors:[...]}.
     """
     from services import ai_gateway
+    if force_local and ai_gateway.local_model_available() is not True:
+        return None, {"providers": [], "provider": None, "model": None,
+                      "errors": ["Локальная модель недоступна; внешняя передача запрещена"],
+                      "latency_ms": 0, "limited": False, "privacy_blocked": True}
     reply = await ai_gateway.chat(
-        messages, task=ai_gateway.TASK_CUSTOMER, local_only=not ai_gateway.DIALOG_AI_EXTERNAL,
+        messages, task=ai_gateway.TASK_CUSTOMER,
+        local_only=force_local or not ai_gateway.DIALOG_AI_EXTERNAL,
         owner_id=persona.get("owner_id"),
         max_tokens=_clamp(persona.get("max_tokens", 400), 64, 1200),
         temperature=float(persona.get("temperature") or 0.7),
-        prefer_provider=persona.get("ai_provider") or "",
-        prefer_model=persona.get("model") or "")
+        prefer_provider="" if force_local else (persona.get("ai_provider") or ""),
+        prefer_model="" if force_local else (persona.get("model") or ""))
     info = {"providers": reply.providers, "provider": reply.provider,
             "model": reply.model, "errors": reply.errors,
             "latency_ms": reply.latency_ms, "limited": reply.limited,
@@ -961,7 +967,8 @@ async def generate_reply(persona: dict, products: list[dict], dialog: dict | Non
                          user_text: str, faqs: list[dict] | None = None,
                          examples: list[dict] | None = None,
                          delivery: list[dict] | None = None,
-                         promos: list[dict] | None = None) -> str:
+                         promos: list[dict] | None = None, *,
+                         force_local: bool = False) -> str:
     """Ответ персоны через единый AI-шлюз — с подбором знаний под вопрос и
     проверкой цен и скидок до отправки (services/sales_guard).
 
@@ -975,14 +982,15 @@ async def generate_reply(persona: dict, products: list[dict], dialog: dict | Non
     from services import ai_gateway
     if isinstance(dialog, dict):
         dialog["_ai_actions"] = {}
-    if not ai_gateway.dialog_ai_allowed():
+    if ((force_local and ai_gateway.local_model_available() is not True)
+            or (not force_local and not ai_gateway.dialog_ai_allowed())):
         # История, примеры и свободный текст клиента не должны попасть даже
         # в подготовку внешнего промпта. Шаблоны/FAQ остаются на локальном пути.
         if isinstance(dialog, dict):
             dialog["_ai_meta"] = {"provider": None, "model": None, "guard": None,
                                   "guard_detail": None, "latency_ms": 0,
                                   "ai_down": "privacy", "privacy_blocked": True}
-        return _fallback
+        return "" if force_local else _fallback
 
     # Подбор: промпт берёт первые 60 товаров и 40 вопросов, поэтому то, о чём
     # спрашивают сейчас, должно стоять в начале списка.
@@ -1017,21 +1025,30 @@ async def generate_reply(persona: dict, products: list[dict], dialog: dict | Non
     currency = catalog_currency(persona)
     txt = None
     for attempt in range(2):
-        txt, info = await _run_completion(persona, messages)
+        txt, info = (await _run_completion(persona, messages, force_local=True)
+                     if force_local else await _run_completion(persona, messages))
+        if force_local and (not isinstance(info, dict) or not isinstance(txt, str)
+                            or info.get("privacy_blocked") or info.get("limited")):
+            meta["privacy_blocked"] = bool(isinstance(info, dict) and info.get("privacy_blocked"))
+            meta["ai_down"] = "privacy" if meta["privacy_blocked"] else "error"
+            return ""
         meta.update(provider=info.get("provider"), model=info.get("model"),
                     latency_ms=meta["latency_ms"] + int(info.get("latency_ms") or 0))
         if not txt:
-            log.warning("bot_sales_persona: generation failed (%s) — fallback",
-                        "; ".join(info["errors"])[:300] or "нет провайдеров")
+            if force_local:
+                log.warning("bot_sales_persona: local completion unavailable")
+            else:
+                log.warning("bot_sales_persona: generation failed (%s) — fallback",
+                            "; ".join(info["errors"])[:300] or "нет провайдеров")
             # Модель не ответила вовсе: клиента ведут люди (handle_incoming).
             if info.get("privacy_blocked"):
                 meta["privacy_blocked"] = True
             meta["ai_down"] = ("privacy" if info.get("privacy_blocked") else
                                "limit" if info.get("limited") else "error")
-            return _fallback
+            return "" if force_local else _fallback
         txt, model_actions = parse_actions(txt)
         if not txt:
-            return _fallback
+            return "" if force_local else _fallback
         bad_prices = (sales_guard.check_prices(txt, persona, products, delivery,
                                                promos, extra, context=user_text or "")
                       if persona.get("disclose_prices", True) else [])
@@ -1043,15 +1060,18 @@ async def generate_reply(persona: dict, products: list[dict], dialog: dict | Non
         meta["guard"] = "price" if bad_prices else "discount"
         meta["guard_detail"] = (", ".join(str(c) for c in bad_prices[:3]) if bad_prices
                                 else ", ".join(f"{p}%" for p in bad_pcts[:3]))
-        log.warning("bot_sales_persona: ответ не прошёл проверку (%s: %s), попытка %d",
-                    meta["guard"], meta["guard_detail"], attempt + 1)
+        if force_local:
+            log.warning("bot_sales_persona: local reply rejected by guard")
+        else:
+            log.warning("bot_sales_persona: ответ не прошёл проверку (%s: %s), попытка %d",
+                        meta["guard"], meta["guard_detail"], attempt + 1)
         messages = messages + [
             {"role": "assistant", "content": txt},
             {"role": "user", "content": "(служебно) " + sales_guard.correction_note(
                 bad_prices, bad_pcts, currency)},
         ]
     meta["blocked"] = True
-    return _fallback
+    return "" if force_local else _fallback
 
 
 async def diagnose_generation(persona: dict, products: list[dict] | None = None) -> dict:
@@ -2128,13 +2148,16 @@ async def persona_stats(pool, persona_id: int, owner_id: int) -> dict:
 # ── Песочница: владелец тестирует бота в мини-аппе ────────────────────────────
 async def sandbox_reply(pool, persona: dict, text: str,
                         history: list[dict] | None = None, *,
-                        extra_faqs: list[dict] | None = None) -> str:
+                        extra_faqs: list[dict] | None = None,
+                        force_local: bool = False) -> str:
     """Ответ менеджера в тестовом режиме (без записи в реальные диалоги/заказы).
 
     Прогоняет ТОТ ЖЕ путь промпта/модели, что и боевой ответ, чтобы владелец видел
     настоящее поведение. История держится на стороне клиента и передаётся сюда."""
     from services import ai_gateway
-    local = ai_gateway.dialog_ai_allowed()
+    if force_local and ai_gateway.local_model_available() is not True:
+        return ""
+    local = True if force_local else ai_gateway.dialog_ai_allowed()
     pid = persona["id"]
     products = await list_products(pool, pid, active_only=True)
     faqs = list(extra_faqs or []) + await list_faq(pool, pid, active_only=True)
@@ -2153,6 +2176,9 @@ async def sandbox_reply(pool, persona: dict, text: str,
     if matched:
         dialog["faq_hint"] = (matched.get("answer") or "").strip()
     dialog["kb_posts"] = await load_posts_knowledge(pool, persona.get("owner_id"), text) if local else ""
+    if force_local:
+        return await generate_reply(persona, products, dialog, text, faqs, examples,
+                                    delivery, promos, force_local=True)
     return await generate_reply(persona, products, dialog, text, faqs, examples,
                                 delivery, promos)
 
