@@ -6,8 +6,8 @@
   "Wave concept": "Названия видов волн, а не умения действия; их трасса — отдельная работа."
  },
  "floor": {
-  "done": 29,
-  "partial": 9
+  "done": 30,
+  "partial": 8
  },
  "items": [
   {
@@ -447,13 +447,13 @@
   {
    "section": "Operation simulation",
    "requirement": "recommendations",
-   "status": "partial",
+   "status": "done",
    "ru": "Рекомендации",
-   "note": "Совет перед запуском есть только при пересечении целей с идущими операциями.",
+   "note": "Предпросмотр советует по своим фактам: неготовые аккаунты и каналы, много ожидаемых неудач, пересечение с идущими операциями.",
    "anchors": [
     {
      "file": "services/op_preview.py",
-     "has": "conflicts = await _conflicts(pool, owner_id, params or {})"
+     "has": "advice = _advice(readiness, forecast, int(total_items or 0))"
     }
    ]
   },

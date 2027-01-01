@@ -140,6 +140,8 @@ async def summarize(pool, owner_id: int, op_type: str, params: dict, *,
     conflicts = await _conflicts(pool, owner_id, params or {})
     if conflicts:
         lines.extend(conflicts.pop("lines"))
+    advice = _advice(readiness, forecast, int(total_items or 0))
+    lines.extend(advice)
     return {
         "preview": True,
         "op_type": op_type,
@@ -152,6 +154,7 @@ async def summarize(pool, owner_id: int, op_type: str, params: dict, *,
         "forecast": forecast,
         "not_ready": readiness,
         "conflicts": conflicts,
+        "advice": advice,
         "undo": undo["kind"],
         "lines": lines,
     }
@@ -360,6 +363,34 @@ async def _conflicts(pool, owner_id: int, params: dict) -> dict | None:
     return {"lines": lines,
             "ops": [{"id": r["id"], "accounts": r["acc_n"] or 0, "channels": r["ch_n"] or 0}
                     for r in hits[:10]]}
+
+
+def _advice(readiness: dict | None, forecast: dict | None, items: int) -> list[str]:
+    """Советы перед запуском по фактам самого предпросмотра (ТЗ 27.05,
+    раздел 05, «Operation simulation: recommendations»).
+
+    Только из того, что предпросмотр уже посчитал: неготовые аккаунты и
+    каналы (_readiness) и прогноз неудач (_forecast). Совет про пересечение
+    с идущими операциями даёт _conflicts. Ничего не придумывает и ничего не
+    пишет; нет фактов — нет советов.
+    """
+    out: list[str] = []
+    acc = (readiness or {}).get("accounts") or {}
+    ch = (readiness or {}).get("channels") or {}
+    if acc.get("total") and acc.get("not_ready", 0) >= acc["total"]:
+        out.append("Совет: ни один из выбранных аккаунтов сейчас не готов. Почините их "
+                   "(вход, прокси, остывание) или выберите другие, иначе запуск ничего не сделает.")
+    elif acc.get("not_ready"):
+        out.append("Совет: неготовые аккаунты лучше убрать из выбора или починить до запуска, "
+                   "тогда ошибок в отчёте будет меньше.")
+    if ch.get("not_ready"):
+        out.append("Совет: каналам без готового аккаунта-админа нужен админ с правами; "
+                   "иначе уберите их из выбора.")
+    fail = int((forecast or {}).get("expected_failed") or 0)
+    if items >= 20 and fail * 5 >= items:
+        out.append("Совет: прогноз ждёт много неудач. Запустите сначала на части целей "
+                   "и посмотрите итог, а потом на остальных.")
+    return out
 
 
 def _minutes_ru(m: int) -> str:
