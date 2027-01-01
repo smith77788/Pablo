@@ -4,7 +4,7 @@
  "checked_on": "2027-01-01",
  "untraced_sections": {},
  "floor": {
-  "done": 26,
+  "done": 27,
   "partial": 15
  },
  "items": [
@@ -326,9 +326,15 @@
   {
    "section": "Infrastructure pressure & health",
    "requirement": "use another account pool",
-   "status": "missing",
+   "status": "done",
    "ru": "Взять другой пул аккаунтов",
-   "note": "Совета нет."
+   "note": "При высоком давлении или половине неготовых аккаунтов предпросмотр называет пул с низким давлением и готовыми аккаунтами.",
+   "anchors": [
+    {
+     "file": "services/op_preview.py",
+     "has": "other = await _other_pool(pool, owner_id, _account_ids(params or {}), pressure, readiness)"
+    }
+   ]
   },
   {
    "section": "Operation forecasting",
