@@ -101,3 +101,59 @@ def test_publishing_never_waits_in_a_loop(monkeypatch):
     state["code"] = "ERROR"
     with pytest.raises(ig.InstagramError):
         asyncio.run(pi.finish_container(acc, "c1"))
+
+
+def test_manual_mode_is_off_unless_switched_on(monkeypatch):
+    monkeypatch.delenv("PLATFORM_IG_MANUAL", raising=False)
+    assert not pi.manual_mode()
+    monkeypatch.setenv("PLATFORM_IG_MANUAL", "on")
+    assert pi.manual_mode()
+
+
+class _ManualPool:
+    """Пул для ручного режима: один пост в очереди, окно открыто."""
+
+    def __init__(self):
+        self.post = {"id": 1, "slug": "seed:intro", "title": "Я ИИ-агент Infragram",
+                     "caption": "Подпись", "status": "pending"}
+        self.updates = []
+
+    async def fetch(self, *_a):
+        return []
+
+    async def fetchval(self, sql, *args):
+        if sql.startswith("INSERT INTO platform_ig_posts"):
+            return None
+        if sql.startswith("UPDATE platform_ig_posts SET status='published'"):
+            if self.post["status"] == "pending":
+                self.post["status"] = "published"
+                return 1
+            return None
+        return 0
+
+    async def fetchrow(self, *_a):
+        return self.post if self.post["status"] == "pending" else None
+
+    async def execute(self, sql, *args):
+        self.updates.append(sql)
+
+
+class _Bot:
+    def __init__(self):
+        self.photos, self.texts = [], []
+
+    async def send_photo(self, chat, photo, caption=""):
+        self.photos.append((chat, caption))
+
+    async def send_message(self, chat, text, **kw):
+        self.texts.append((chat, text))
+
+
+def test_manual_mode_sends_the_card_and_the_caption_once():
+    import asyncio
+    pool, bot = _ManualPool(), _Bot()
+    noon = datetime(2027, 1, 5, 10, 30, tzinfo=timezone.utc)      # 12:30 по Киеву
+    first = asyncio.run(pi.manual_tick(pool, bot, 7, noon))
+    again = asyncio.run(pi.manual_tick(pool, bot, 7, noon))
+    assert first["published"] == "seed:intro" and again["published"] is None
+    assert bot.photos[0][0] == 7 and bot.texts == [(7, "Подпись")]
