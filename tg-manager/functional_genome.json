@@ -418,6 +418,14 @@
    "dead": false,
    "why": ""
   },
+  "ai:services/template_ai.py:generate": {
+   "kind": "ai_call",
+   "title": "generate",
+   "call": "complete",
+   "task": "ai_gateway.TASK_ASSISTANT",
+   "dead": false,
+   "why": ""
+  },
   "ai:services/va_image.py:decide_illustration": {
    "kind": "ai_call",
    "title": "decide_illustration",

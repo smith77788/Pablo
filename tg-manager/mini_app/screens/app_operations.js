@@ -892,7 +892,7 @@ function buildFunnelDetail(d) {
     <div class="sec" style="margin-top:8px">🔀 Цепочка сообщений</div>
     ${stepsHtml}
     ${addStepForm}
-    <div style="margin:12px 16px 0;display:grid;gap:8px"><button class="btn btn-s" onclick="copyFunnelToBot()">📋 Копировать воронку в бота…</button><button class="btn btn-d" onclick="deleteFunnel(this)">🗑 Удалить воронку</button></div>
+    <div style="margin:12px 16px 0;display:grid;gap:8px">${(Number(f.bot_id)>0&&Number(d.subs_active)>0)?`<button class="btn btn-p" onclick="openFunnelBroadcast(${Number(f.bot_id)},${_fdId})">📢 Рассылка подписчикам воронки</button>`:''}<button class="btn btn-s" onclick="copyFunnelToBot()">📋 Копировать воронку в бота…</button><button class="btn btn-d" onclick="deleteFunnel(this)">🗑 Удалить воронку</button></div>
     <div style="height:16px"></div>`;
 }
 
@@ -1607,10 +1607,40 @@ function openTplModal() {
   document.getElementById('tplBtn').disabled=false;
   document.getElementById('tplMbg').classList.add('show');
   if (typeof tplRenderVarsBar === 'function') tplRenderVarsBar();
+  tplAiChip();
   tg.HapticFeedback?.impactOccurred('medium');
 }
 
+// Кнопка «✨ Написать с ИИ» под полем текста (index.html только худеет).
+function tplAiChip() {
+  const pv = document.getElementById('tplPreview');
+  if (!pv || document.getElementById('tplAiBtn')) return;
+  pv.insertAdjacentHTML('afterend', '<span class="chip" style="margin-top:6px" id="tplAiBtn" onclick="tplAiDraft()">✨ Написать с ИИ</span>');
+}
+
 function closeTplModal() { document.getElementById('tplMbg').classList.remove('show'); }
+
+// ✨ Написать с ИИ: описание словами → готовый текст в поле (как в боте).
+// Сохраняет владелец сам; текст в поле заменяется только с его согласия.
+async function tplAiDraft() {
+  const btn = document.getElementById('tplAiBtn'), ta = document.getElementById('tplText');
+  if (!btn || !ta || btn.dataset.busy) return;
+  const prompt = await askPrompt('Что должно быть в шаблоне?',
+    {multiline:true, placeholder:'Напр.: приветствие нового подписчика, дружелюбный тон'});
+  if (!prompt || !prompt.trim()) return;
+  if (ta.value.trim() && !await askConfirm('Заменить текст в поле на вариант ИИ?')) return;
+  const form = TPL_FORM;
+  btn.dataset.busy = '1'; btn.textContent = '⏳ Пишу…';
+  try {
+    const d = await api('/api/miniapp/template/ai', {method:'POST', body: JSON.stringify({prompt: prompt.trim()})});
+    if (form !== TPL_FORM) return;
+    ta.value = String(d.text || '');
+    ta.dispatchEvent(new Event('input', {bubbles:true}));
+    document.getElementById('tplLen').textContent = ta.value.length;
+    toast('✨ Черновик готов — проверьте и сохраните');
+  } catch(e) { toast('⚠️ ' + errRu(e, 'ИИ не ответил')); }
+  finally { delete btn.dataset.busy; btn.textContent = '✨ Написать с ИИ'; }
+}
 
 async function saveTpl() {
   const btn=document.getElementById('tplBtn'), err=document.getElementById('tplErr');

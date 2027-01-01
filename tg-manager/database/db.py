@@ -4457,7 +4457,8 @@ def _cleanup_notify_cooldown() -> None:
         _notify_cooldown.pop(k, None)
 
 
-async def notify_dedup_ok(pool, user_id: int, key: str, cooldown_s: int) -> bool:
+async def notify_dedup_ok(pool, user_id: int, key: str, cooldown_s: int, *,
+                          fail_closed: bool = False) -> bool:
     """ПЕРСИСТЕНТНЫЙ анти-спам для повторяющихся уведомлений.
 
     True (и фиксирует момент), только если для (user_id, key) прошло ≥ cooldown_s
@@ -4469,7 +4470,9 @@ async def notify_dedup_ok(pool, user_id: int, key: str, cooldown_s: int) -> bool
     Атомарно через INSERT .. ON CONFLICT .. DO UPDATE .. WHERE .. RETURNING:
     первая вставка и «прошёл кулдаун» → есть строка (True); свежая запись в окне →
     WHERE не выполняется, 0 строк (False). Fail-open: любой сбой БД → True (не
-    глушим потенциально важное из-за инфраструктурной ошибки)."""
+    глушим потенциально важное из-за инфраструктурной ошибки). Для внешней
+    необратимой отправки fail_closed=True поднимает ошибку, а не разрешает
+    действие без подтверждённой отметки."""
     try:
         # Таблицу заводит миграция (schema_v184), а не этот вызов: DDL на каждое
         # уведомление — лишний рейс до базы и блокировка в горячем пути.
@@ -4483,11 +4486,14 @@ async def notify_dedup_ok(pool, user_id: int, key: str, cooldown_s: int) -> bool
         )
         return row is not None
     except Exception as exc:
+        if fail_closed:
+            raise
         log.debug("notify_dedup_ok fail-open (%s): %s", key, exc)
         return True
 
 
-async def notify_dedup_peek(pool, user_id: int, key: str, cooldown_s: int) -> bool:
+async def notify_dedup_peek(pool, user_id: int, key: str, cooldown_s: int, *,
+                            fail_closed: bool = False) -> bool:
     """Отметка анти-повтора ещё СВЕЖАЯ? Ничего не занимает и ничего не меняет.
 
     Нужна там, где предпросмотр показывает, сколько уведомлений уйдёт: занять
@@ -4498,7 +4504,8 @@ async def notify_dedup_peek(pool, user_id: int, key: str, cooldown_s: int) -> bo
 
     Fail-closed, в отличие от `notify_dedup_ok`: сбой чтения здесь означает
     «не знаем», а показать «уйдёт 40» и отправить ноль хуже, чем показать
-    меньше. Сбой не прячем: он в логе.
+    меньше. Для явного предпросмотра fail_closed=True поднимает ошибку,
+    чтобы неизвестное состояние не выдать за ранее отправленное.
     """
     try:
         row = await pool.fetchrow(
@@ -4508,6 +4515,8 @@ async def notify_dedup_peek(pool, user_id: int, key: str, cooldown_s: int) -> bo
         )
         return row is not None
     except Exception as exc:
+        if fail_closed:
+            raise
         log.debug("notify_dedup_peek (%s): %s", key, exc)
         return True
 

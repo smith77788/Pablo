@@ -48,11 +48,13 @@ async def reminder_client(monkeypatch):
             calls["read"] += 1
             return [{"id": 901, "owner_id": _OWNER}]
 
-    async def peek(*_args):
+    async def peek(*_args, fail_closed=False):
+        assert fail_closed
         calls["peek"] += 1
         return False
 
-    async def claim(*_args):
+    async def claim(*_args, fail_closed=False):
+        assert fail_closed
         calls["claim"] += 1
         return True
 

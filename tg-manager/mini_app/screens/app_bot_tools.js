@@ -1861,6 +1861,40 @@ async function loadBcastTagOptions() {
       sel.appendChild(o);
     }
   } catch(_) { /* теги — уточнение выбора, а не условие его работы */ }
+  // Подписчики воронки — тоже аудитория (в боте это была «Рассылка
+  // подписчикам цепочки»). Условие — та же дверь сервера: funnel:<id>.
+  sel.querySelectorAll('option[data-funopt]').forEach(o => o.remove());
+  try {
+    const d = await api('/api/miniapp/bot/'+encodeURIComponent(bot.value)+'/funnels');
+    for (const f of (d.funnels || [])) {
+      const fid = Number(f && f.id), n = Number(f && f.active_subs) || 0;
+      if (!Number.isInteger(fid) || fid < 1 || !n) continue;
+      const o = document.createElement('option');
+      o.value = 'funnel:' + fid;
+      o.textContent = 'Подписчики воронки «' + (f.name || 'Воронка') + '» (' + num(n) + ')';
+      o.setAttribute('data-funopt', '1');
+      sel.appendChild(o);
+    }
+  } catch(_) { /* воронки — уточнение выбора, а не условие его работы */ }
+}
+
+// «📢 Рассылка подписчикам воронки» с экрана воронки: окно рассылки сразу на
+// её боте и с её подписчиками как аудиторией.
+async function openFunnelBroadcast(botId, funnelId) {
+  openBcastPick();
+  const bot = document.getElementById('bcastBot'), sel = document.getElementById('bcastSegment');
+  if (!bot || !sel) return;
+  if (![...bot.options].some(o => o.value === String(botId))) {
+    toast('⚠️ Бот воронки не найден в списке ботов'); return;
+  }
+  bot.value = String(botId);
+  await loadBcastTagOptions();
+  const want = 'funnel:' + Number(funnelId);
+  if (![...sel.options].some(o => o.value === want)) {
+    toast('⚠️ У воронки нет активных подписчиков'); return;
+  }
+  sel.value = want;
+  if (typeof updateBcastRecip === 'function') updateBcastRecip();
 }
 
 // Управление тегом целиком: переименовать у всех или снять у всех.

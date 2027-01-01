@@ -62,7 +62,7 @@ def test_оба_сообщения_клиенту_идут_одной_дверь
     src = (ROOT / "services" / "sales_orders.py").read_text("utf-8")
     assert "async def _send_to_customer(" in src
     i = src.index("async def remind_payment(")
-    assert "_send_to_customer(pool, http, order, msg)" in src[i:i + 600]
+    assert "_send_to_customer(pool, http, order, msg, strict_delivery=True)" in src[i:i + 600]
     j = src.index("async def notify_customer(")
     assert "_send_to_customer(pool, http, order, msg," in src[j:j + 600], (
         "второй отправщик разошёлся бы с первым на бизнес-аккаунтах")
@@ -91,7 +91,9 @@ def test_кнопка_стоит_только_на_заказах_которые
     assert "'cancelled'" in cond and "'done'" in cond, (
         "те же условия, что у двери: иначе кнопка обещает отказ")
     assert "_spAwaitsPayment(o)" in js.replace("function _spAwaitsPayment(o)", "", 1)
-    act = js[js.index("async function spOrdRemindPayment(oid)"):]
-    assert "askConfirm(" in act[:500], "сообщение уходит человеку"
-    assert "в сутки напоминание не уходит" in act[:1200], (
+    act = js[js.index("async function spOrdRemindPayment(oid, btn)"):]
+    assert "return _spConfirmPaymentReminder(" in act[:500]
+    helper = js[js.index("async function _spConfirmPaymentReminder("):]
+    assert helper.index("askConfirm(") < helper.index("api("), "сообщение уходит человеку"
+    assert "Защита от повтора действует сутки" in helper[:1200], (
         "правило названо до тапа, а не после")

@@ -367,6 +367,22 @@ async def _exec_ai_comment(
             "comments": comments_total, "summary": summary}
 
 
+def niche_asset_journal_row(op_id: int, step: int, asset: dict) -> tuple:
+    """Строка журнала по одному найденному чату или каналу радара ниши. ЧИСТАЯ."""
+    kind = "чат" if asset.get("kind") == "group" else "канал"
+    title = " ".join(str(asset.get("title") or "").split())[:80]
+    uname = str(asset.get("username") or "")
+    target = f"@{uname}" if uname else (title or f"#{asset.get('tg_id')}")
+    parts = [kind]
+    if title and uname:
+        parts.append(title)
+    parts.append(f"участников: {int(asset.get('members') or 0)}")
+    kw = " ".join(str(asset.get("keyword") or "").split())[:60]
+    if kw:
+        parts.append(f"по слову «{kw}»")
+    return (int(op_id), int(step), target[:200], "ok", " · ".join(parts)[:300], _outcomes.OK)
+
+
 async def _exec_niche_scan(
     pool: asyncpg.Pool, bot: _w.Bot, op_id: int, owner_id: int, params: dict
 ) -> dict:
@@ -430,6 +446,16 @@ async def _exec_niche_scan(
         return {"status": "failed", "summary": f"⚠️ Поиск не удался: {str(exc)[:120]}"}
 
     saved = await niche_radar.save_assets(pool, owner_id, int(campaign["id"]), assets)
+    # Журнал — выдача поиска, строка на найденный чат или канал. Поиск — чтение:
+    # повтор операции стирает прошлую выдачу и пишет свежую, без дублей строк.
+    await _w._safe_execute(pool, "DELETE FROM operation_log WHERE op_id=$1", op_id)
+    if assets:
+        await _w._journal_writemany(
+            pool,
+            "INSERT INTO operation_log(op_id, step_num, target, status, message, outcome) "
+            "VALUES($1,$2,$3,$4,$5,$6)",
+            [niche_asset_journal_row(op_id, i, a) for i, a in enumerate(assets, 1)],
+            log_ctx=f"[niche_scan op={op_id}]", where="niche_scan")
     await _w._safe_execute(
         pool, "UPDATE niche_campaigns SET last_scan_at=NOW() WHERE id=$1", int(campaign["id"]))
     stats = await niche_radar.campaign_stats(pool, owner_id, int(campaign["id"]))

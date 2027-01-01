@@ -240,16 +240,24 @@ def payment_reminder_text(order: dict) -> str | None:
             "отменим или поможем.")
 
 
+class PaymentReminderUncertain(RuntimeError):
+    """The delivery receipt is not confirmed; do not retry the send."""
+
+
+class PaymentReminderDeferred(RuntimeError):
+    """Telegram explicitly requested a pause; keep the existing claim."""
+
+
 async def remind_payment(pool, http, order: dict) -> bool:
     """Одно напоминание об оплате от того же бота, что вёл заказ.
 
-    False — напоминать не о чем или бот не может писать: врать «отправлено»
-    нельзя, владелец на этом строит свой следующий шаг.
+    False — нет отправки или получен явный отказ. Потерянная квитанция —
+    отдельное исключение: повторять такое сообщение нельзя.
     """
     msg = payment_reminder_text(order)
     if not msg:
         return False
-    return await _send_to_customer(pool, http, order, msg)
+    return await _send_to_customer(pool, http, order, msg, strict_delivery=True)
 
 
 async def notify_customer(pool, http, order: dict) -> bool:
@@ -262,7 +270,7 @@ async def notify_customer(pool, http, order: dict) -> bool:
 
 
 async def _send_to_customer(pool, http, order: dict, msg: str, *,
-                            wallet: bool = False) -> bool:
+                            wallet: bool = False, strict_delivery: bool = False) -> bool:
     extra: dict = {}
     if int(order["bot_id"]) < 0:
         # Заказ с подключённого аккаунта: своего бота у него нет, поэтому клиент
@@ -287,11 +295,19 @@ async def _send_to_customer(pool, http, order: dict, msg: str, *,
             extra["reply_markup"] = kb
     try:
         from services import bot_api
+        options = {"retry_ambiguous": False} if strict_delivery else {}
         data = await bot_api._call(http, token, "sendMessage",
-                                   chat_id=int(order["customer_chat_id"]), text=msg, **extra)
+                                   chat_id=int(order["customer_chat_id"]), text=msg, **extra, **options)
     except Exception:
+        if strict_delivery:
+            raise PaymentReminderUncertain("delivery receipt unavailable") from None
         log.warning("sales_orders: клиенту не ушёл статус заказа %s", order.get("id"))
         return False
+    if strict_delivery:
+        if not isinstance(data, dict) or data.get("outcome_unknown"):
+            raise PaymentReminderUncertain("delivery receipt unavailable")
+        if data.get("error_code") == 429:
+            raise PaymentReminderDeferred("Telegram requested a pause")
     ok = bool((data or {}).get("ok"))
     if ok:
         # В историю: спросит клиент «где заказ?» — продавец знает, что сказано.

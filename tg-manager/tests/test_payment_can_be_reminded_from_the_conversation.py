@@ -51,42 +51,48 @@ def test_кнопка_появляется_только_при_неоплаче�
     assert "inboxRemindPayment(" in body
 
 
-def test_отправка_идёт_уже_существующей_дверью():
-    # Границы самой функции, а не окно в 1200 знаков: сдвиг кода не должен
-    # молча выключить отрицательные проверки.
+def _inbox_remind():
+    # Границы самих функций, а не окно фиксированной длины: сдвиг кода не
+    # должен молча выключить отрицательные проверки.
     body = js_function("inboxRemindPayment")
     assert body
-    assert "'/api/miniapp/sales/order/' + id + '/payment_reminder'" in body
-    assert "method: 'POST'" in body
+    return body
+
+
+def _helper():
+    body = js_function("_spConfirmPaymentReminder")
+    assert body
+    return body
+
+
+def test_отправка_идёт_уже_существующей_дверью():
+    assert "return _spConfirmPaymentReminder(" in _inbox_remind()
+    assert "'/api/miniapp/sales/order/' + id + '/payment_reminder'" in _helper()
+    assert "method: 'POST'" in _helper()
 
 
 def test_перед_отправкой_спрашивают():
-    # Границы самой функции, а не окно в 1200 знаков: сдвиг кода не должен
-    # молча выключить отрицательные проверки.
-    body = js_function("inboxRemindPayment")
-    assert body
-    assert "askConfirm(" in body
+    helper = _helper()
+    assert "askConfirm(" in helper
     # Подтверждение обязано стоять ДО похода на сервер.
-    assert body.index("askConfirm(") < body.index("api(")
+    assert helper.index("askConfirm(") < helper.index("api(")
+    assert "nav === STACK_REV" in helper
+    assert "_ibThreadIsCurrent(epoch)" in _inbox_remind()
 
 
-def test_отказ_сервера_возвращает_кнопку_и_говорит_словами():
-    # Границы самой функции, а не окно в 1200 знаков: сдвиг кода не должен
-    # молча выключить отрицательные проверки.
-    body = js_function("inboxRemindPayment")
-    assert body
-    assert "errRu(e)" in body, "причину отказа читает человек, а не консоль"
-    assert "btn.disabled = false" in body, "после отказа тап должен быть возможен"
+def test_неизвестный_итог_просит_обновить_и_не_разрешает_повтор():
+    helper = _helper()
+    assert "errRu(e," in helper, "причину отказа читает человек, а не консоль"
+    sent = helper.index("const r = await api")
+    assert "btn.disabled = false" in helper[:sent], "до отправки отказ возвращает тап"
+    assert "btn.disabled = false" not in helper[sent:], "после неизвестного итога повтор запрещён"
+    assert "Обновите данные" in helper and "noAuthReplay: true" in helper
 
 
 def test_экран_не_заводит_своих_предохранителей():
-    # Границы самой функции, а не окно в 1200 знаков: сдвиг кода не должен
-    # молча выключить отрицательные проверки.
-    body = js_function("inboxRemindPayment")
-    assert body
     # Сутки молчания, проверку оплаты и принадлежность заказа держит сервер.
     for forbidden in ("notify_dedup", "localStorage", "Date.now()"):
-        assert forbidden not in body, forbidden
+        assert forbidden not in _inbox_remind() + _helper(), forbidden
 
 
 def test_дверь_с_предохранителями_на_месте():

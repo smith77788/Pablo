@@ -41,22 +41,22 @@ async def reminder_client(monkeypatch):
             owners.append(owner)
             return [order] if owner == _OWNER else []
 
-    async def peek(*args):
+    async def peek(*args, **_kwargs):
         assert args[1:3] == (_OWNER, "pay_remind:901")
         calls["peek"] += 1
         return False
 
-    async def claim(*args):
+    async def claim(*args, **_kwargs):
         assert args[1:3] == (_OWNER, "pay_remind:901")
         calls["claim"] += 1
         return True
 
-    async def send(*args):
+    async def send(*args, **_kwargs):
         assert isinstance(args[1], FakeTransport) and args[2] == order
         calls["send"] += 1
         return True
 
-    async def forget(*args):
+    async def forget(*args, **_kwargs):
         calls["forget"] += 1
 
     class FakeTransport:
@@ -97,7 +97,8 @@ async def test_signed_safe_methods_do_not_claim_or_dispatch(reminder_client, met
     response = await client.request(method, _PATH, headers=_auth())
     assert response.status == 200
     if method == "GET":
-        assert await response.json() == dict(ok=True, waiting=1, reminded_today=0, will_send=1, left=0)
+        assert await response.json() == dict(ok=True, waiting=1, protected_today=0, reminded_today=0,
+                                             will_send=1, left=0)
     else:
         assert await response.read() == b""
     assert owners == [_OWNER]
