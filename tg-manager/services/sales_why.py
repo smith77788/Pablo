@@ -30,6 +30,10 @@ def ai_lines(meta: dict, persona: dict) -> list[str]:
     g, detail = meta.get("guard"), meta.get("guard_detail") or ""
     if g == "injection":
         out.append("🛡 Сообщение похоже на попытку переписать правила бота: ИИ напомнили держаться прайса и правил.")
+    elif g == "leak":
+        out.append("🛡 В ответе ИИ оказалось похожее на данные сервера или вывод команды"
+                   + (f" ({detail})" if detail else "")
+                   + ": клиент получил бы нейтральный отказ.")
     elif g in ("price", "discount"):
         what = "цену не из прайса" if g == "price" else "скидку больше разрешённой"
         out.append(("⛔ ИИ дважды назвал " if meta.get("blocked") else "✏️ ИИ сначала назвал ")
