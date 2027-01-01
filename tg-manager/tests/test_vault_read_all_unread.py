@@ -9,6 +9,7 @@ from tests.miniapp_source import miniapp_source
 ROOT = Path(__file__).resolve().parents[1]
 SRC = (ROOT / "mini_app/screens/vault_dialogs.js").read_text(encoding="utf-8")
 HTML = miniapp_source()
+STATE = (ROOT / "mini_app/screens/vault_state.js").read_text(encoding="utf-8")
 
 
 def _fn(name):
@@ -21,12 +22,18 @@ def _run(body):
     js = (
         "let VAULT_FOLDER='unread', VAULT_READ_ONLY=false, _VAULT_CHATS=[];"
         "const calls=[], toasts=[]; let reloads=0;"
-        "const vaultPath=p=>p; const errRu=(e,f)=>f;"
+        "let TK='t',VAULT_OWNER_ID=1,VAULT_VIEWER_ID=1,_vaultOwnerRevision=1,STACK_REV=1,STACK=['s-vault'];"
+          "const _editorScope={token:TK,proof:'p'},_deviceProof='p',_editorProof=()=>_deviceProof,_editorAuth=()=>_editorScope;"
+          "const _vaultExportReceipt={scope:_editorScope,owner:1,viewer:1,revision:1};"
+          "const vaultDialogQuery=()=>'',document={getElementById:()=>({classList:{contains:()=>true}})};"
+
         "const toast=m=>toasts.push(m);"
         "async function reloadVaultDialogs(){reloads++;}"
         "async function api(p,o){calls.push([p,JSON.parse(o.body)]);"
-        " if(p.includes('/7/'))throw new Error('x');}"
-        + _fn("vaultReadAllBar") + _fn("vaultReadAll") + body
+        " if(p.includes('/7/'))throw new Error('x');"
+        "return {ok:true,state:{pinned:false,archived:false,muted:false,read_at:'stamp',handled_at:null,purchased_at:null,note:''}};}"
+        + _fn("vaultReadAllBar") + STATE + body.replace("vaultReadAll()",
+        "(_vaultStateList={origin:vaultStateOrigin(),folder:VAULT_FOLDER,q:'',chats:_VAULT_CHATS},vaultReadAll())")
     )
     out = subprocess.run(["node", "-e", js], capture_output=True, text=True, timeout=30)
     assert out.returncode == 0, out.stderr
@@ -47,15 +54,15 @@ def test_bar_only_in_unread_folder_for_owner():
 
 def test_read_all_marks_each_and_reports_failures():
     r = _run(
-        "_VAULT_CHATS=[{chat_id:5,unread:1},{chat_id:6,unread:0},{chat_id:7,unread:3}];"
+        "_VAULT_CHATS=[{chat_id:5,unread:1},{chat_id:6,unread:0},{chat_id:7,unread:3},{chat_id:8,unread:1}];"
         "vaultReadAll().then(()=>console.log(JSON.stringify({calls,toasts,reloads})))"
     )
     assert r["calls"] == [
-        ["/api/miniapp/vault/chat/5/state", {"read": True}],
-        ["/api/miniapp/vault/chat/7/state", {"read": True}],
+        ["/api/miniapp/vault/chat/5/state?owner_id=1", {"read": True}],
+        ["/api/miniapp/vault/chat/7/state?owner_id=1", {"read": True}],
     ]
-    assert r["toasts"] == ["👁 Прочитано: 1, не получилось: 1"]
-    assert r["reloads"] == 1
+    assert r["toasts"] == ["Подтверждено: 1 из 3. Изменение не подтверждено. Обновите диалог перед новой попыткой."]
+    assert r["reloads"] == 0
 
 
 def test_list_renders_the_bar():

@@ -1,11 +1,11 @@
 """Use the production screen in Node with synthetic deferred API responses."""
-from pathlib import Path
 import shutil
 import subprocess
-
-from tests.miniapp_source import shared_helpers_js
+from pathlib import Path
 
 import pytest
+
+from tests.miniapp_source import shared_helpers_js
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -20,7 +20,10 @@ const search = {value: ''};
 let list = {};
 let pending = [];
 let rendered = [];
-let c = {document:{getElementById: id => id === 'vaultSearch' ? search : list},
+const scope = {token:'token',proof:'fixture-proof'};
+let c = {_editorAuth:()=>scope,_editorScope:scope,_deviceProof:scope.proof,_editorProof:()=>scope.proof,
+         _vaultExportReceipt:null,VAULT_VIEWER_ID:1,VAULT_READ_ONLY:false,_vaultOwnerRevision:0,
+         document:{getElementById: id => id === 'vaultSearch' ? search : list},
          VAULT_OWNER_ID: 1, VAULT_FOLDER:'all', tg:{initData:'fixture'}, TK:'token',
          api: path => new Promise((res, rej) => pending.push({path, res, rej})),
          vaultPath: path => path,
@@ -29,6 +32,7 @@ let c = {document:{getElementById: id => id === 'vaultSearch' ? search : list},
         };
 vm.createContext(c);
 vm.runInContext(process.argv[2], c);
+vm.runInContext(fs.readFileSync('mini_app/screens/vault_state.js', 'utf8'), c);
 vm.runInContext(fs.readFileSync('mini_app/screens/vault_dialogs.js', 'utf8'), c);
 const reload = () => c.reloadVaultDialogs();
 const response = n => ({chats: [n], counts:{all:n}});
@@ -77,7 +81,7 @@ const response = n => ({chats: [n], counts:{all:n}});
 })().catch(e => {console.error(e); process.exitCode = 1;});
 """
     result = subprocess.run(["node", "-e", js, "", shared_helpers_js()], cwd=ROOT, text=True,
-                            capture_output=True, timeout=10)
+                            capture_output=True, timeout=10, check=False)
     assert result.returncode == 0, result.stderr
 
 
@@ -92,16 +96,23 @@ const note = {value:'synthetic note'};
 let shown = true;
 const calls = [], notices = [];
 let callback;
+const scope = {token:'token', proof:'fixture-proof'};
 const c = {
   document:{getElementById: id => ({
     vaultInfoBody:info, vaultNote:note,
     'mo-vault-info':{classList:{contains:()=>shown}},
+    's-vaultchat':{classList:{contains:()=>true}},
   })[id]},
-  VAULT_CHAT: 20, VAULT_OWNER_ID: 1, VAULT_READ_ONLY:false, VAULT_INFO:null,
-  tg:{initData:'fixture'}, TK:'token',
+  VAULT_CHAT: 20, VAULT_OWNER_ID: 1, VAULT_VIEWER_ID:1, VAULT_READ_ONLY:false, VAULT_INFO:null,
+  _vaultExportReceipt:{scope,owner:1,viewer:1,revision:0},
+  tg:{initData:'fixture'}, TK:'token', _editorScope:scope, _deviceProof:scope.proof,
+  _editorAuth:()=>scope, _editorProof:()=>scope.proof, _vaultOwnerRevision:0, STACK_REV:0,
   api: (path, opt) => {
     calls.push({path,opt});
-    if (!opt) return Promise.resolve({peer_name:'Fixture',chat_id:20});
+    if (!opt?.method) {
+      assert.equal(opt.editorScope,scope); assert.equal(opt.editorActive(),true);
+      return Promise.resolve({peer_name:'Fixture',chat_id:20});
+    }
     return new Promise(res => { callback = res; });
   },
   vaultPath: path => path, showModal:()=>{}, esc: v=>String(v), num: p=>p||0,
@@ -109,7 +120,9 @@ const c = {
 };
 vm.createContext(c);
 vm.runInContext(process.argv[2], c);
+vm.runInContext(fs.readFileSync('mini_app/screens/vault_state.js', 'utf8'), c);
 vm.runInContext(fs.readFileSync('mini_app/screens/vault_dialogs.js', 'utf8'), c);
+vm.runInContext("_vaultChatView={owner:1,chat:'20',scope:_editorScope,receipt:_vaultExportReceipt}",c);
 (async () => {
   await c.openVaultDialogInfo(20);
   assert.equal(calls.length, 1);
@@ -122,8 +135,9 @@ vm.runInContext(fs.readFileSync('mini_app/screens/vault_dialogs.js', 'utf8'), c)
   c.VAULT_READ_ONLY = false;
   const valid = c.saveVaultNote(20);
   assert.equal(calls.length, 2);
-  assert.equal(calls[1].path, '/api/miniapp/vault/chat/20/state');
+  assert.equal(calls[1].path, '/api/miniapp/vault/chat/20/state?owner_id=1');
   assert.equal(JSON.parse(calls[1].opt.body).note, 'synthetic note');
+  assert.equal(calls[1].opt.noAuthReplay,true); assert.equal(calls[1].opt.noReplay,true);
   shown = false;
   callback({});
   await valid;
@@ -131,5 +145,5 @@ vm.runInContext(fs.readFileSync('mini_app/screens/vault_dialogs.js', 'utf8'), c)
 })().catch(e => {console.error(e); process.exitCode = 1;});
 """
     result = subprocess.run(["node", "-e", js, "", shared_helpers_js()], cwd=ROOT, text=True,
-                            capture_output=True, timeout=10)
+                            capture_output=True, timeout=10, check=False)
     assert result.returncode == 0, result.stderr
