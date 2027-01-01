@@ -688,9 +688,10 @@ async def tick(pool, bot) -> dict:
     out: dict = {}
     if not enabled():
         return out
-    from services import platform_instagram
+    from services import platform_instagram, referral_offer
     for name, step in (("bootstrap", lambda: bootstrap(pool)),
                        ("instagram", lambda: platform_instagram.tick(pool, bot)),
+                       ("referral", lambda: referral_offer.run_once(pool, bot)),
                        ("followups", lambda: followup_sweep(pool, bot)),
                        ("report", lambda: maybe_report(pool, bot)),
                        ("watchdog", lambda: watchdog(pool, bot))):
