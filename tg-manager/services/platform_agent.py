@@ -485,7 +485,7 @@ async def collect_report(pool, now: datetime) -> dict:
             "FROM platform_followups f LEFT JOIN payments p ON p.user_id=f.customer_chat_id "
             " AND p.status='confirmed' AND p.confirmed_at >= f.sent_at "
             " AND p.confirmed_at < f.sent_at + interval '7 days' "
-            "WHERE f.delivered AND f.sent_at >= $1 - interval '30 days' GROUP BY f.variant", start)
+            "WHERE f.delivered AND f.sent_at >= $1::timestamptz - interval '30 days' GROUP BY f.variant", start)
         data["followups"] = {r["variant"]: {"sent": r["sent"], "paid": r["paid"]} for r in fu}
     if owner:
         row = await pool.fetchrow(
