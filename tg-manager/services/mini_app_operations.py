@@ -29,6 +29,7 @@ from services.op_publication_receipt import GEO_CHANNEL_OPERATIONS, publication_
 from services.operation_evidence import safe_diagnostic_text
 from services import farm_standing_op
 from services import outcome_codes as _outcomes
+from services import op_errors as _op_errors
 
 # Фоновые движки S1 в очереди, чьи чистые плановые прогоны список прячет.
 QUIET_BACKGROUND_TYPES = ("resource_activity", "content_mesh")
@@ -620,7 +621,7 @@ def setup_routes(app: web.Application, pool) -> None:
                 d["last_event"] = {
                     "target": safe_diagnostic_text(str(_le.get("event_target", _le.get("target")) or ""), 64),
                     "status": str(_le.get("event_status", _le.get("status")) or "").lower(),
-                    "message": safe_diagnostic_text(str(_le["message"] or ""), 200),
+                    "message": (_op_errors.journal_text(str(_le["message"] or "")) or "")[:200],
                     "age_s": int(_le["age_s"] or 0),
                 }
             from services import op_worker as _ow
@@ -1258,7 +1259,7 @@ def setup_routes(app: web.Application, pool) -> None:
             if receipt:
                 row["publication"] = receipt
             row["target"] = safe_diagnostic_text(row["target"])
-            row["message"] = safe_diagnostic_text(row["message"])
+            row["message"] = _op_errors.journal_text(row["message"])
             row["outcome_label"] = _outcomes.label(row.get("outcome"))
         total = sum(counts.values())
         shown_total = counts.get(status, 0) if status else total
@@ -2097,7 +2098,7 @@ def setup_routes(app: web.Application, pool) -> None:
         to_state = op_status._LOG_TO_TARGET
         rows = [{"target": safe_diagnostic_text(e["target"]),
                  "state": to_state.get((e["status"] or "").lower(), "other"),
-                 "message": safe_diagnostic_text(e["message"] or "")} for e in events]
+                 "message": _op_errors.journal_text(e["message"] or "")} for e in events]
         title = (op["label"] or (_reg.get(op["op_type"]) or {}).get("description") or op["op_type"])
         card = {
             "id": op["id"], "title": title, "status_label": op_status.lifecycle_label(op),
