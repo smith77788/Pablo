@@ -30,7 +30,6 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import re
 
 log = logging.getLogger(__name__)
@@ -224,13 +223,15 @@ def is_platform_owner(owner_id: int | None) -> bool:
         uid = int(owner_id or 0)
     except (TypeError, ValueError):
         return False
-    ids = {x.strip() for x in os.getenv("ADMIN_IDS", "").split(",") if x.strip()}
+    from config import env_text
+    ids = {x.strip() for x in env_text("ADMIN_IDS").split(",") if x.strip()}
     return bool(uid) and str(uid) in ids
 
 
 async def main_bot_username() -> str:
     """@username главного бота (env BOT_USERNAME, иначе getMe с кэшем)."""
-    env_u = os.getenv("BOT_USERNAME", "").lstrip("@").strip()
+    from config import env_text
+    env_u = env_text("BOT_USERNAME").lstrip("@").strip()
     if env_u:
         return env_u
     try:
