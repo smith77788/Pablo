@@ -1200,7 +1200,7 @@ function spEditPromo(prid) {
 
 function _spVal(id, v) {
   const el = document.getElementById(id);
-  if (el) el.value = v === null || v === undefined ? '' : String(v);
+  if (el) el.value = v == null ? '' : String(v);
 }
 
 function _spEditReset() {
@@ -1981,7 +1981,7 @@ function _spAiSummaryHtml(s, u) {
     '<div style="flex:1;min-width:90px;padding:8px;background:var(--bg2);border-radius:8px">' +
     '<div style="font-size:18px;font-weight:600">' + esc(String(val)) + '</div>' +
     '<div style="font-size:var(--fs-xs);color:var(--hint)">' + esc(label) + '</div></div>';
-  const bad = (s.bad_share === null || s.bad_share === undefined) ? '—'
+  const bad = s.bad_share == null ? '—'
     : Math.round(s.bad_share * 100) + '%';
   const guards = (s.guard_price || 0) + (s.guard_discount || 0);
   let usage = '';
@@ -1995,7 +1995,7 @@ function _spAiSummaryHtml(s, u) {
   }
   const t = (u && u.today) || {};
   const lim = (x, label) => {
-    if (!x || x.limit === null || x.limit === undefined) return '';
+    if (!x || x.limit == null) return '';
     const used = x.used || 0;
     const warn = used >= x.limit ? ' style="color:var(--danger,#d33)"' : '';
     return '<div' + warn + '>' + esc(label) + ': ' + num(used) + ' из ' + num(x.limit) +
@@ -2007,7 +2007,7 @@ function _spAiSummaryHtml(s, u) {
       esc(String(u.plan || '')) + ':' + limits + '</div>';
   }
   const f = s.funnel || {};
-  const pct = v => (v === null || v === undefined) ? '—' : Math.round(v * 100) + '%';
+  const pct = v => v == null ? '—' : Math.round(v * 100) + '%';
   const funnel = f.dialogs ?
     '<div style="font-size:var(--fs-sm);color:var(--hint);padding:10px 2px 6px">Продажи за 7 дней</div>' +
     '<div style="display:flex;gap:8px;flex-wrap:wrap">' +
