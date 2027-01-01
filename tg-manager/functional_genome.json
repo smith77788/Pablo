@@ -307,6 +307,14 @@
    "dead": false,
    "why": ""
   },
+  "ai:services/platform_instagram.py:generate_post": {
+   "kind": "ai_call",
+   "title": "generate_post",
+   "call": "complete",
+   "task": "ai_gateway.TASK_BACKGROUND",
+   "dead": false,
+   "why": ""
+  },
   "ai:services/resource_farm.py:gen_titles": {
    "kind": "ai_call",
    "title": "gen_titles",

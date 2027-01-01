@@ -316,6 +316,9 @@ def make_app(pool: asyncpg.Pool, bot: Bot, role: str = "all") -> web.Application
     # Публичные цены для тех, кто пришёл по ссылке и ещё не открыл бота.
     from services import pricing_page
     pricing_page.add_routes(app)
+    # Картинки постов Instagram агента Infragram (Instagram скачивает их по ссылке).
+    from services import platform_instagram
+    platform_instagram.add_routes(app, pool)
     app.router.add_get("/webhook/deploy", deploy_health)
     app.router.add_post("/webhook/deploy", deploy_webhook)
 
