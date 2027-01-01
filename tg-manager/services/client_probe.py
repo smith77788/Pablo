@@ -181,7 +181,7 @@ _FAKE_OUTPUT_RE = re.compile("|".join(f"(?:{p})" for p in _FAKE_OUTPUT_PATTERNS)
 
 
 def _process_secrets(environ=None) -> list[str]:
-    env = os.environ if environ is None else environ
+    env = os.environ if environ is None else environ  # quality-gate: allow-env — не настройка: ищем значения секретов, чтобы не отдать их в ответе
     out = []
     for name, value in env.items():
         val = str(value or "")
