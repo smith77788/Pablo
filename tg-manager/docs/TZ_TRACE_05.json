@@ -6,8 +6,8 @@
   "Wave concept": "Названия видов волн, а не умения действия; их трасса — отдельная работа."
  },
  "floor": {
-  "done": 27,
-  "partial": 8
+  "done": 29,
+  "partial": 9
  },
  "items": [
   {
@@ -201,9 +201,15 @@
   {
    "section": "Every wave must support",
    "requirement": "conflicts",
-   "status": "missing",
+   "status": "done",
    "ru": "Конфликты",
-   "note": "Конфликты целей до запуска не ищутся."
+   "note": "До запуска предпросмотр называет идущие операции, которые держат те же аккаунты или каналы, и сколько целей общих.",
+   "anchors": [
+    {
+     "file": "services/op_preview.py",
+     "has": "conflicts = await _conflicts(pool, owner_id, params or {})"
+    }
+   ]
   },
   {
    "section": "Every wave must support",
@@ -389,8 +395,15 @@
   {
    "section": "Operation simulation",
    "requirement": "possible conflicts",
-   "status": "missing",
-   "ru": "Возможные конфликты"
+   "status": "done",
+   "ru": "Возможные конфликты",
+   "anchors": [
+    {
+     "file": "services/op_preview.py",
+     "has": "conflicts = await _conflicts(pool, owner_id, params or {})"
+    }
+   ],
+   "note": "До запуска предпросмотр называет идущие операции, которые держат те же аккаунты или каналы, и сколько целей общих."
   },
   {
    "section": "Operation simulation",
@@ -434,9 +447,15 @@
   {
    "section": "Operation simulation",
    "requirement": "recommendations",
-   "status": "missing",
+   "status": "partial",
    "ru": "Рекомендации",
-   "note": "Советов перед запуском нет."
+   "note": "Совет перед запуском есть только при пересечении целей с идущими операциями.",
+   "anchors": [
+    {
+     "file": "services/op_preview.py",
+     "has": "conflicts = await _conflicts(pool, owner_id, params or {})"
+    }
+   ]
   },
   {
    "section": "Replay",

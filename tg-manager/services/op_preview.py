@@ -137,6 +137,9 @@ async def summarize(pool, owner_id: int, op_type: str, params: dict, *,
     forecast = await _forecast(pool, owner_id, op_type, int(total_items or 0), accounts)
     if forecast:
         lines.extend(forecast.pop("lines"))
+    conflicts = await _conflicts(pool, owner_id, params or {})
+    if conflicts:
+        lines.extend(conflicts.pop("lines"))
     return {
         "preview": True,
         "op_type": op_type,
@@ -148,6 +151,7 @@ async def summarize(pool, owner_id: int, op_type: str, params: dict, *,
         "blocked": blocked,
         "forecast": forecast,
         "not_ready": readiness,
+        "conflicts": conflicts,
         "undo": undo["kind"],
         "lines": lines,
     }
@@ -281,6 +285,81 @@ async def _readiness(pool, owner_id: int, params: dict) -> dict | None:
     except Exception:
         log.debug("op_preview: readiness unavailable", exc_info=True)
         return None
+
+
+# Ключи списков целей в params, по которым ищем пересечения с идущими
+# операциями: те же, что берёт _readiness, плюс каналы.
+_CONFLICT_ACC_SQL = " || ".join(
+    f"(CASE WHEN jsonb_typeof(q.params->'{k}') = 'array' THEN q.params->'{k}' ELSE '[]'::jsonb END)"
+    for k in _ACCOUNT_LISTS)
+
+
+async def _conflicts(pool, owner_id: int, params: dict) -> dict | None:
+    """Конфликты целей до запуска (ТЗ 27.05, раздел 05: «conflicts»,
+    «Operation simulation: possible conflicts»).
+
+    Владелец запускал прогрев на 40 аккаунтов, не видя, что 12 из них уже
+    заняты идущей рассылкой: два исполнителя тянули один аккаунт, Telegram
+    давал паузу обоим, и обе операции шли медленнее. Здесь — до запуска:
+    какие идущие или ждущие операции этого же владельца уже держат те же
+    аккаунты или каналы, сколько общих целей и что посоветовать.
+    Только чтение; если запрос не прошёл — строк нет.
+    """
+    from services.op_status import IN_FLIGHT
+
+    acc_ids = _account_ids(params)
+    ch_ids = _ints(params.get("channel_ids") or []) if isinstance(
+        params.get("channel_ids"), (list, tuple, set)) else []
+    if not acc_ids and not ch_ids:
+        return None
+    try:
+        rows = await pool.fetch(
+            "SELECT q.id, q.op_type, COALESCE(q.label, '') AS label, "
+            "(SELECT COUNT(DISTINCT v) FROM jsonb_array_elements_text("
+            f"{_CONFLICT_ACC_SQL}) v WHERE (CASE WHEN v ~ '^[0-9]{{1,18}}$' THEN v::bigint END) = ANY($3::bigint[])) AS acc_n, "
+            "(SELECT COUNT(DISTINCT v) FROM jsonb_array_elements_text("
+            "CASE WHEN jsonb_typeof(q.params->'channel_ids') = 'array' THEN q.params->'channel_ids' "
+            "ELSE '[]'::jsonb END) v WHERE (CASE WHEN v ~ '^-?[0-9]{1,18}$' THEN v::bigint END) = ANY($4::bigint[])) AS ch_n "
+            "FROM operation_queue q WHERE q.owner_id=$1 AND q.status = ANY($2::text[]) "
+            "ORDER BY q.id DESC LIMIT 200",
+            owner_id, sorted(IN_FLIGHT), acc_ids, ch_ids)
+    except Exception:
+        log.debug("op_preview: conflicts unavailable", exc_info=True)
+        return None
+    hits = [dict(r) for r in rows if (r["acc_n"] or 0) or (r["ch_n"] or 0)]
+    if not hits:
+        return None
+    from services.operation_bus import OP_REGISTRY
+
+    hits.sort(key=lambda r: -((r["acc_n"] or 0) + (r["ch_n"] or 0)))
+    lines = []
+    for r in hits[:3]:
+        name = r["label"].strip() or str((OP_REGISTRY.get(r["op_type"]) or {}).get("description") or r["op_type"])
+        parts = []
+        if r["acc_n"]:
+            parts.append(f"{r['acc_n']} из {len(acc_ids)} аккаунтов")
+        if r["ch_n"]:
+            parts.append(f"{r['ch_n']} из {len(ch_ids)} каналов")
+        lines.append(f"Пересекается с идущей операцией №{r['id']} «{name[:60]}»: "
+                     + " и ".join(parts))
+    if len(hits) > 3:
+        lines.append(f"И ещё операций с теми же целями: {len(hits) - 3}")
+    busy_acc = max((r["acc_n"] or 0) for r in hits)
+    if busy_acc:
+        from services import shared_sessions
+        if shared_sessions.enabled(owner_id):
+            lines.append("Совет: общие аккаунты будут работать на обе операции через одно подключение "
+                         "и общий темп, поэтому каждая пойдёт медленнее. Быстрее — убрать их из выбора "
+                         "или запустить после.")
+        else:
+            lines.append("Совет: аккаунт держит одна операция, и эта будет ждать, пока общие аккаунты "
+                         "освободятся. Быстрее — убрать их из выбора или запустить после.")
+    else:
+        lines.append("Совет: подписчики увидят два действия в одних каналах сразу; "
+                     "проверьте, что это задумано.")
+    return {"lines": lines,
+            "ops": [{"id": r["id"], "accounts": r["acc_n"] or 0, "channels": r["ch_n"] or 0}
+                    for r in hits[:10]]}
 
 
 def _minutes_ru(m: int) -> str:
