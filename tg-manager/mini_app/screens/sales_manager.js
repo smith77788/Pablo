@@ -1460,8 +1460,8 @@ function _spOrdQuery() {
 
 // Напоминание по одному счёту стоит на карточке заказа, но забытых счетов
 // бывает десяток, и обойти их по одному — работа, которую никто не делает.
-// Предпросмотр считает СЕРВЕР: сколько ждёт, скольким сегодня уже напоминали
-// и скольким уйдёт сейчас. Сообщения уходят живым людям, поэтому цифры
+// Предпросмотр считает СЕРВЕР: сколько счётов ждёт, где действует
+// защита от повтора и сколько запланировано отправить. Сообщения уходят живым людям, поэтому цифры
 // показываются ДО отправки, а не после.
 // Переписка живёт в своём модуле, и он грузится позже этого: честнее сказать
 // «ещё не загрузилось», чем молча ничего не сделать по тапу.
@@ -1482,30 +1482,28 @@ async function spRemindAllUnpaid() {
   try {
     d = await api('/api/miniapp/sales/orders/payment_reminders');
   } catch (e) { toast('⚠️ ' + errRu(e, 'Не удалось посчитать счета')); return; }
-  const will = Number(d.will_send || 0);
+  const will = Number(d.will_send || 0), guarded = Number(d.protected_today ?? d.reminded_today ?? 0);
   if (!will) {
-    toast('ℹ️ ' + (Number(d.reminded_today || 0)
-      ? 'По забытым счетам уже напоминали сегодня'
-      : 'Забытых счетов нет — напоминать не о чем'));
+    toast(guarded ? 'ℹ️ Защита от повтора' : 'ℹ️ Напоминать не о чем');
     return;
   }
-  let msg = 'Напомнить об оплате ' + num(will) + ' '
-    + plural(will, 'покупателю', 'покупателям', 'покупателям') + '?\n\n'
-    + 'Сообщение уйдёт от того же бота, что вёл заказ.';
-  if (d.reminded_today) {
-    msg += '\nЕщё ' + num(d.reminded_today) + ' пропустим: им сегодня уже напоминали.';
+  let msg = 'Напомнить по ' + num(will) + ' '
+    + plural(will, 'счёту', 'счетам', 'счетам') + '?\n\n'
+    + 'От бота, который вёл заказ.';
+  if (guarded) {
+    msg += '\nЗащита от повтора: ' + num(guarded) + '.';
   }
-  if (d.left) msg += '\nОстанется на следующий раз: ' + num(d.left) + '.';
+  if (d.left) msg += '\nОстанется: ' + num(d.left) + '.';
   if (!await askConfirm(msg)) return;
   try {
     const r = await api('/api/miniapp/sales/orders/payment_reminders',
                         {method: 'POST', body: JSON.stringify({})});
-    const parts = ['✅ Напомнили: ' + num(r.sent || 0)];
+    const parts = ['✅ Отправка подтверждена: ' + num(r.sent || 0)];
     if (r.failed) parts.push('не ушло: ' + num(r.failed));
     if (r.left) parts.push('осталось: ' + num(r.left));
     toast(parts.join(' · '));
     spOrders(null);
-  } catch (e) { toast('⚠️ ' + errRu(e, 'Напоминания не ушли')); }
+  } catch (e) { toast('⚠️ ' + errRu(e, 'Результат не подтверждён')); }
 }
 
 async function spExportOrdersCsv() {
@@ -1919,14 +1917,13 @@ async function spOrders(pid, keep) {
         // Счёт выставлен, а денег нет — и напомнить было некому: бот своё
         // отработал. Кнопка только на таких заказах, чтобы её наличие само
         // отвечало на вопрос «ждём ли мы по нему оплату».
-        // Напоминание уже уходило сегодня — вместо кнопки время: сервер
-        // второй раз его не отправит, и живая кнопка была бы обещанием.
-        (_spAwaitsPayment(o) && o.reminded_at
-          ? '<div class="li-sub wrap" style="padding:4px 0 0">✅ Напомнили об оплате '
-            + esc(dt(o.reminded_at)) + ' · следующее напоминание можно завтра</div>'
+        // Отметка — защита от повтора, а не квитанция отправки.
+        (_spAwaitsPayment(o) && (o.remind_unknown || o.reminded_at)
+          ? '<div class="li-sub wrap" style="padding:4px 0 0">'
+            + (o.remind_unknown ? 'Защита не проверена' : 'Защита от повтора · ' + esc(dt(o.reminded_at))) + '</div>'
           : '') +
-        (_spAwaitsPayment(o) && !o.reminded_at
-          ? '<button class="ui-btn" onclick="spOrdRemindPayment(' + Number(o.id) + ')">'
+        (_spAwaitsPayment(o) && !o.reminded_at && !o.remind_unknown
+          ? '<button class="ui-btn" data-oid="' + Number(o.id) + '" onclick="spOrdRemindPayment(' + Number(o.id) + ',this)">'
             + '⏰ Напомнить об оплате</button>'
           : '') +
         '</div></div>';
@@ -2765,13 +2762,33 @@ function _spAwaitsPayment(o) {
   return o.status !== 'cancelled' && o.status !== 'done';
 }
 
-async function spOrdRemindPayment(oid) {
-  if (!await askConfirm('Напомнить покупателю об оплате заказа №' + oid + '?\n\n'
-      + 'Сообщение придёт ему от того же бота, что вёл заказ. Чаще одного раза '
-      + 'в сутки напоминание не уходит: это была бы не вежливость, а давление.')) return;
+async function spOrdRemindPayment(oid, btn) {
+  const scope = _editorAuth(), nav = STACK_REV;
+  return _spConfirmPaymentReminder(Number(oid), btn, scope, nav,
+    () => !!btn.closest('#s-salesorders.screen.show'),
+    'Напомнить покупателю об оплате заказа №' + oid + '?');
+}
+
+// Общая граница подтверждения для списка счетов и переписки.
+async function _spConfirmPaymentReminder(id, btn, scope, nav, visible, question) {
+  if (!id || !btn || btn.disabled || Number(btn.dataset.oid) !== id) return;
+  const sameNode = () => !!scope.token && scope === _editorAuth()
+    && btn.isConnected && Number(btn.dataset.oid) === id;
+  const current = () => nav === STACK_REV && sameNode() && visible();
+  if (!current()) return;
+  btn.disabled = true;
+  const confirmed = await askConfirm(question + ' Защита от повтора действует сутки.').catch(() => false);
+  if (!confirmed || !current()) { if (sameNode() && visible()) btn.disabled = false; return; }
+  btn.textContent = '⏳ Отправка…';
   try {
-    await api('/api/miniapp/sales/order/' + Number(oid) + '/payment_reminder',
-      {method: 'POST'});
-    toast('⏰ Напоминание отправлено покупателю');
-  } catch (e) { toast('⚠️ ' + errRu(e, 'Напоминание не ушло')); }
+    const r = await api('/api/miniapp/sales/order/' + id + '/payment_reminder',
+      {method: 'POST', editorScope: scope, editorActive: current, noAuthReplay: true});
+    if (!current()) { if (sameNode()) btn.textContent = 'Обновите данные'; return; }
+    if (r?.sent !== true) throw new Error('Результат не подтверждён');
+    btn.textContent = '✅ Отправка подтверждена';
+    toast(btn.textContent);
+  } catch (e) {
+    if (sameNode()) btn.textContent = 'Обновите данные';
+    if (current()) toast('⚠️ ' + errRu(e, 'Результат не подтверждён'));
+  }
 }

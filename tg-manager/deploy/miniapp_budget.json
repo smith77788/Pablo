@@ -14,7 +14,7 @@
   "screens/agent_bridge.js": 3177,
   "screens/app_accounts.js": 24324,
   "screens/app_bot_people.js": 15501,
-  "screens/app_bot_tools.js": 25624,
+  "screens/app_bot_tools.js": 25856,
   "screens/app_campaigns.js": 24832,
   "screens/app_channels.js": 14848,
   "screens/app_complaints_audience.js": 23642,
@@ -24,7 +24,7 @@
   "screens/app_engines.js": 22383,
   "screens/app_links_proxies.js": 26558,
   "screens/app_mesh_intel.js": 22622,
-  "screens/app_operations.js": 21800,
+  "screens/app_operations.js": 22272,
   "screens/app_presence.js": 21680,
   "screens/app_settings.js": 21132,
   "screens/app_shell.js": 19200,
@@ -127,7 +127,7 @@
   "screens/retention.js": 3144,
   "screens/sales_autopilot.js": 6675,
   "screens/sales_growth.js": 5120,
-  "screens/sales_manager.js": 35072,
+  "screens/sales_manager.js": 35328,
   "screens/selfpromo.js": 6919,
   "screens/shield_check.js": 7192,
   "screens/spaces.js": 16680,
@@ -145,6 +145,6 @@
   "screens/widgets.js": 7779,
   "screens/workflow_map.js": 4567
  },
- "total": 1313536,
- "owner_raise": {"total": 1313536, "date": "2026-12-31", "why": "Владелец 31.12.2026: поднять лимит под PR с новыми экранами (пакет #1489)"}
+ "total": 1314560,
+ "owner_raise": {"total": 1314560, "date": "2026-12-31", "why": "Владелец 31.12.2026: поднять лимит под PR с новыми экранами и запобежники (пакеты #1489 и #1491)"}
 }

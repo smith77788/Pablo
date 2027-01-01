@@ -21,12 +21,12 @@ import ast
 import hashlib
 import hmac
 import json
-import os
 import time
 
 import pytest
 
 from services import device_pairing as D
+from tests.miniapp_source import api_function
 from services.mini_app_auth import (
     make_token,
     parse_token,
@@ -129,30 +129,53 @@ def test_device_token_is_not_issued_without_key():
 # ── Двери снаружи: публичные ручки входа обязаны отказывать раньше работы ───
 
 
-def _handler(name: str) -> ast.AsyncFunctionDef:
-    src = open(
-        os.path.join(
-            os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-            "services",
-            "mini_app_api.py",
-        ),
-        encoding="utf-8",
-    ).read()
-    for node in ast.walk(ast.parse(src)):
-        if isinstance(node, ast.AsyncFunctionDef) and node.name == name:
-            return node
-    raise AssertionError(f"ручка {name} не найдена — тест устарел")
+def _handler(name: str, source: str | None = None) -> ast.AsyncFunctionDef:
+    # Read the one actual function across every API module, not the old file.
+    tree = ast.parse(api_function(name) if source is None else source)
+    assert len(tree.body) == 1 and isinstance(tree.body[0], ast.AsyncFunctionDef)
+    fn = tree.body[0]
+    assert fn.name == name, f"ручка {name} не найдена — тест устарел"
+    return fn
 
 
-@pytest.mark.parametrize("name", ["auth", "pair_device", "pair_exchange"])
-def test_public_login_endpoints_check_the_key(name):
-    fn = _handler(name)
+def _assert_key_gate(fn: ast.AsyncFunctionDef) -> None:
     calls = [
         n.func.id
         for n in ast.walk(fn)
         if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
     ]
     assert "signing_secret_ok" in calls, (
-        f"ручка {name} не проверяет ключ подписи: при пустом BOT_TOKEN она "
+        f"ручка {fn.name} не проверяет ключ подписи: при пустом BOT_TOKEN она "
         "либо примет подделку, либо упадёт пятисоткой вместо понятного отказа"
     )
+    # A call somewhere in the handler is not evidence of fail-closed behavior.
+    # The current outer guard must explicitly return the existing 403 receipt.
+    guards = [n for n in fn.body if isinstance(n, ast.If)
+              and isinstance(n.test, ast.UnaryOp) and isinstance(n.test.op, ast.Not)
+              and isinstance(n.test.operand, ast.Call)
+              and isinstance(n.test.operand.func, ast.Name)
+              and n.test.operand.func.id == "signing_secret_ok"]
+    assert len(guards) == 1, f"ручка {fn.name}: отсутствует внешний отказ по ключу"
+    assert len(guards[0].body) == 1 and isinstance(guards[0].body[0], ast.Return)
+    receipt = guards[0].body[0].value
+    assert isinstance(receipt, ast.Call) and isinstance(receipt.func, ast.Name) and receipt.func.id == "_err"
+    assert len(receipt.args) == 2 and isinstance(receipt.args[0], ast.Name)
+    assert receipt.args[0].id == "_NO_SIGNING_SECRET"
+    assert isinstance(receipt.args[1], ast.Constant) and receipt.args[1].value == 403
+
+
+@pytest.mark.parametrize("name", ["auth", "pair_device", "pair_exchange"])
+def test_public_login_endpoints_check_the_key(name):
+    _assert_key_gate(_handler(name))
+
+
+@pytest.mark.parametrize("name", ["auth", "pair_device", "pair_exchange"])
+@pytest.mark.parametrize("old,new", [
+    ("signing_secret_ok(", "fixture_unchecked_key("),
+    ("_err(_NO_SIGNING_SECRET, 403)", "_err(_NO_SIGNING_SECRET, 200)"),
+])
+def test_public_login_guard_detector_rejects_mutated_function(name, old, new):
+    source = api_function(name)
+    assert old in source
+    with pytest.raises(AssertionError):
+        _assert_key_gate(_handler(name, source.replace(old, new, 1)))
