@@ -107,7 +107,11 @@ def test_дашборд_молчит_пока_отвечают_быстро():
     assert "SLOW_MEDIAN_MINUTES" in body and "if not slow:" in body, (
         "хорошая скорость — не беда, и места в «Требует внимания» ей не нужно")
     assert '"screen": "inbox_waiting"' in body
-    assert "_blk22)" in src, "блок вне набора не считается никогда"
+    # Проверяем ИМЕНЕМ, а не соседом: привязка к «_blk22)» падала на каждом
+    # новом блоке (так же сделано в test_the_unpaid_invoices_are_counted).
+    blocks = src[src.index("_blocks = ("):]
+    blocks = blocks[:blocks.index(")")]
+    assert "_blk22" in blocks, "блок вне набора не считается никогда"
     js = (ROOT / "mini_app" / "screens" / "dashboard.js").read_text("utf-8")
     assert "'reply_slow'" in js, "скорость ответа — беда про деньги, а не про технику"
 
