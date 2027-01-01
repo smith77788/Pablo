@@ -116,26 +116,31 @@ def test_memory_keeps_only_what_was_said(monkeypatch):
     assert wrote == {"name": ("Аня", 0.8), "location": ("Киева", 0.8)}
 
 
-def test_persona_facts_are_added_and_memory_is_not_pruned(monkeypatch):
-    from types import SimpleNamespace
-
+def test_persona_no_local_answer_leaves_pending_facts_without_fallback(monkeypatch):
     from services import persona_voice as pv
-    _closed(monkeypatch)
-    sql = []
+    calls, sql = [], []
 
-    async def persona(*a):
-        return SimpleNamespace(name="Ира", memory_enabled=True, self_facts="у меня кот", owner_id=5)
-
-    async def said(*a, **k):
-        return ["Я живу в Казани. А вы?", "у меня кот"]
+    async def unavailable(*a, **kw):
+        assert kw["local_only"] is True
+        calls.append(1)
+        return ai_gateway.AiReply(errors=["нет ответа"])
 
     class Pool:
+        async def fetchrow(self, q, *a):
+            return {"persona_name": "Ира", "self_facts": "у меня кот"}
+
+        async def fetch(self, q, *a):
+            return [{"content": "Я живу в Казани. А вы?"}, {"content": "у меня кот"}]
+
         async def execute(self, q, *a):
             sql.append((q, a))
-    monkeypatch.setattr(pv._pe, "get_persona_by_id", persona)
-    monkeypatch.setattr(pv, "recent_statements", said)
-    assert asyncio.run(pv.consolidate(Pool(), 7)) == "у меня кот; Я живу в Казани"
-    assert len(sql) == 1 and "DELETE" not in sql[0][0]
+
+    monkeypatch.setattr(ai_gateway, "local_model_available", lambda: True)
+    monkeypatch.setattr(ai_gateway, "chat", unavailable)
+    assert asyncio.run(pv.consolidate(Pool(), 7, owner_id=5)) is None
+    assert calls == [1] and sql == []
+    # The pure extractor is unchanged; it is not a confirmed full rebuild.
+    assert dr.self_statements(["Я живу в Казани. А вы?", "у меня кот"], "у меня кот") == ["Я живу в Казани"]
 
 
 def test_same_promise_in_other_words_is_one_row():
