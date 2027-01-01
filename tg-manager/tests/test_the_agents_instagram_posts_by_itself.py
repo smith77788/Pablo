@@ -76,3 +76,28 @@ def test_only_the_platform_admin_asks_instagram_for_publishing(monkeypatch):
     assert "content_publish" not in io_._auth_url("s", "https://x/oauth/instagram/callback")
     url = io_._auth_url("s", "https://x/oauth/instagram/callback", pi.PUBLISH_SCOPES)
     assert "instagram_business_content_publish" in url
+
+
+def test_publishing_never_waits_in_a_loop(monkeypatch):
+    """Контейнер не готов — ответ «позже», без снов в цикле: следующий такт спросит снова."""
+    import asyncio
+
+    from services import instagram as ig
+    calls = []
+
+    async def graph(method, path, token, **kw):
+        calls.append((method, path))
+        if method == "GET":
+            return {"status_code": state["code"]}
+        return {"id": "m1"}
+    state = {"code": "IN_PROGRESS"}
+    monkeypatch.setattr(ig, "_graph", graph)
+    monkeypatch.setattr("services.token_vault.decrypt_token", lambda v: "t")
+    acc = {"instagram_id": "42", "token_enc": "x"}
+    assert asyncio.run(pi.finish_container(acc, "c1")) is None
+    state["code"] = "FINISHED"
+    assert asyncio.run(pi.finish_container(acc, "c1")) == "m1"
+    assert ("POST", "42/media_publish") in calls
+    state["code"] = "ERROR"
+    with pytest.raises(ig.InstagramError):
+        asyncio.run(pi.finish_container(acc, "c1"))
