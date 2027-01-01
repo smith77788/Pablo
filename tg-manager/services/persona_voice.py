@@ -559,19 +559,21 @@ def _memory_local_model_ready() -> bool:
 
 
 async def consolidate(pool, persona_id: int, *, owner_id: Optional[int] = None) -> Optional[str]:
-    """Background compatibility: return facts only after a confirmed local rebuild."""
+    """Background compatibility: return facts only after a confirmed rebuild."""
     result = await consolidate_detailed(pool, persona_id, owner_id=owner_id)
     return result.facts if result.state == "done" else None
 
 
 async def consolidate_detailed(pool, persona_id: int, *,
                                owner_id: Optional[int] = None) -> MemoryRebuildResult:
-    """Rebuild only in the verified local model, retaining pending data on refusal."""
+    """Rebuild memory facts; where the owner keeps dialogs local, only in the verified local model."""
     if type(owner_id) is not int or owner_id <= 0:
         return MemoryRebuildResult("not_found")
-    if not _memory_local_model_ready():
-        return MemoryRebuildResult("unavailable")
     from services import ai_gateway
+    # Решение владельца (ai_gateway.DIALOG_AI_EXTERNAL; 01.01.2027 «Вернуть ИИ»):
+    # при True память пересобирает модель шлюза, при False только локальная.
+    if not ai_gateway.DIALOG_AI_EXTERNAL and not _memory_local_model_ready():
+        return MemoryRebuildResult("unavailable")
     try:
         p = await pool.fetchrow(
             "SELECT persona_name, self_facts FROM persona_profiles "
@@ -595,7 +597,7 @@ async def consolidate_detailed(pool, persona_id: int, *,
         r = await ai_gateway.chat(
             [{"role": "system", "content": _FACTS_SYSTEM}, {"role": "user", "content": user}],
             task=ai_gateway.TASK_BACKGROUND, owner_id=owner_id,
-            max_tokens=400, temperature=0.2, local_only=True)
+            max_tokens=400, temperature=0.2, local_only=not ai_gateway.DIALOG_AI_EXTERNAL)
     except Exception:  # noqa: BLE001
         log.warning("persona_voice.consolidate: локальная модель недоступна")
         return MemoryRebuildResult("failed")
@@ -792,8 +794,11 @@ async def note_peer(pool, voice: Optional[Voice], peer_id: int, peer_name: str,
 
 async def consolidate_peer(pool, persona_id: int, peer_id: int, *,
                            owner_id: Optional[int] = None) -> str:
-    """Update the owner's peer note only after a confirmed local result."""
-    if type(owner_id) is not int or owner_id <= 0 or not _memory_local_model_ready():
+    """Update the owner's peer note only after a confirmed model result."""
+    from services import ai_gateway
+    if type(owner_id) is not int or owner_id <= 0:
+        return ""
+    if not ai_gateway.DIALOG_AI_EXTERNAL and not _memory_local_model_ready():
         return ""
     try:
         row = await pool.fetchrow(
@@ -814,7 +819,7 @@ async def consolidate_peer(pool, persona_id: int, peer_id: int, *,
         r = await ai_gateway.chat(
             [{"role": "system", "content": _PEER_SYSTEM}, {"role": "user", "content": user}],
             task=ai_gateway.TASK_BACKGROUND, owner_id=owner_id, max_tokens=250,
-            temperature=0.2, local_only=True)
+            temperature=0.2, local_only=not ai_gateway.DIALOG_AI_EXTERNAL)
     except Exception:  # noqa: BLE001
         log.warning("persona_voice.consolidate_peer: локальная модель недоступна")
         return ""
