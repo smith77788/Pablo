@@ -321,3 +321,15 @@ def test_goal_migration_registered():
     name = "schema_v290_onboarding_goal.sql"
     assert os.path.exists(os.path.join(ROOT, name))
     assert name in open(os.path.join(ROOT, "schema_checksums.txt"), encoding="utf-8").read()
+
+
+def test_seller_trial_hint_asks_for_a_bot_not_an_account():
+    # Продавцу триал открывает бот: подсказка не должна звать подключать аккаунт.
+    d = onboarding.build_checklist(accounts=0, plan_paid=False, trial_available=True,
+                                   goal="sell_bot", bots=1)
+    plan = next(s for s in d["steps"] if s["id"] == "plan")
+    assert plan["title"] == "Пробный период" and plan["action"] is None
+    assert "бота" in plan["hint"] and "аккаунт" not in plan["hint"]
+    # Путь рассылок по-прежнему зовёт аккаунт.
+    d = onboarding.build_checklist(accounts=0, plan_paid=False, trial_available=True)
+    assert "аккаунт" in next(s for s in d["steps"] if s["id"] == "plan")["hint"]
