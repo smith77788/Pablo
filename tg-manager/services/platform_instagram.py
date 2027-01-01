@@ -336,6 +336,73 @@ async def _advance_waiting(pool, bot, owner: int, acc: dict) -> str | None:
     return row["slug"]
 
 
+def manual_mode() -> bool:
+    """PLATFORM_IG_MANUAL=on: аккаунт не подключён — готовые посты уходят владельцу в бот."""
+    from config import env_text
+    return env_text("PLATFORM_IG_MANUAL").strip().lower() in ("1", "on", "true", "yes", "да")
+
+
+async def _slot_now(pool, now: datetime) -> int | None:
+    from services import platform_agent
+    tz = platform_agent._local_tz()
+    rows = await pool.fetch(
+        "SELECT published_at FROM platform_ig_posts WHERE status IN ('published','publishing',"
+        "'uncertain') AND published_at >= now() - interval '1 day'")
+    today = now.astimezone(tz).date()
+    hours = set()
+    for r in rows:
+        local = r["published_at"].astimezone(tz)
+        if local.date() == today:
+            hours.update(x for x in SLOTS_LOCAL if local.hour >= x)
+    return slot_due(now, hours)
+
+
+async def manual_tick(pool, bot, owner: int, now: datetime | None = None) -> dict:
+    """Пока Meta не даёт подключить приложение: пост владельцу в бот, выкладывает он сам.
+
+    Картинка — та же карточка, подпись — отдельным сообщением, чтобы её было
+    удобно скопировать. Пост отмечается выложенным (media_id='manual') ДО
+    отправки: второй раз тот же пост не придёт."""
+    from aiogram.types import BufferedInputFile
+    out: dict = {"published": None, "manual": True}
+    await ensure_seed(pool)
+    now = now or datetime.now(timezone.utc)
+    if await _slot_now(pool, now) is None:
+        return out
+    post = await pool.fetchrow(
+        "SELECT * FROM platform_ig_posts WHERE status='pending' ORDER BY position, id LIMIT 1")
+    if post is None:
+        made = await pool.fetchval("SELECT count(*) FROM platform_ig_posts WHERE slug LIKE 'gen:%'")
+        gen = await generate_post(pool, int(made or 0))
+        if gen is None:
+            out["problem"] = "no_post"
+            return out
+        title, body = gen
+        await pool.execute(
+            "INSERT INTO platform_ig_posts(slug, key, title, caption, position) VALUES($1,$2,$3,$4,1000)",
+            f"gen:{secrets.token_hex(6)}", secrets.token_hex(8), title, (body + _footer())[:CAPTION_MAX])
+        post = await pool.fetchrow(
+            "SELECT * FROM platform_ig_posts WHERE status='pending' ORDER BY position, id LIMIT 1")
+    took = await pool.fetchval(
+        "UPDATE platform_ig_posts SET status='published', media_id='manual', published_at=now() "
+        "WHERE id=$1 AND status='pending' RETURNING id", post["id"])
+    if not took:
+        return out
+    card = await asyncio.get_running_loop().run_in_executor(None, render_card, post["title"])
+    try:
+        await bot.send_photo(owner, BufferedInputFile(card, filename="infragram.jpg"),
+                             caption="📸 Пост для Instagram готов. Сохраните картинку и выложите "
+                                     "её с текстом из следующего сообщения.")
+        await bot.send_message(owner, post["caption"])
+    except Exception:
+        log.warning("platform_instagram: пост владельцу не отправлен", exc_info=True)
+        await pool.execute("UPDATE platform_ig_posts SET status='pending', media_id=NULL, "
+                           "published_at=NULL WHERE id=$1", post["id"])
+        return out
+    out["published"] = post["slug"]
+    return out
+
+
 async def tick(pool, bot, now: datetime | None = None) -> dict:
     """Один такт: очередь, окно, публикация. Возвращает, что произошло."""
     from services import instagram as ig
@@ -346,6 +413,8 @@ async def tick(pool, bot, now: datetime | None = None) -> dict:
         return out
     acc = await account(pool, owner)
     if acc is None:
+        if manual_mode():
+            return await manual_tick(pool, bot, owner, now)
         out["problem"] = "no_account"
         return out
     await ensure_seed(pool)
