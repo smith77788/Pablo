@@ -706,6 +706,10 @@ def build_dispatcher(storage: BaseStorage) -> Dispatcher:
     # (services/ad_conversions).
     from bot.handlers import ad_conversions as ad_conversions_handler
     dp.include_router(ad_conversions_handler.router)
+    # /platform_sales — тарифы Infragram у менеджера продаж администратора
+    # (services/platform_acquisition).
+    from bot.handlers import platform_sales as platform_sales_handler
+    dp.include_router(platform_sales_handler.router)
     # Реклама из слов покупателей: /adwords — объявления из настоящих фраз
     # (services/ad_words).
     from bot.handlers import ad_words as ad_words_handler

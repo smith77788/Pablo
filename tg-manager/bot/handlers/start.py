@@ -274,6 +274,8 @@ async def cmd_start(message: Message, pool: asyncpg.Pool) -> None:
 
     args = (message.text or "").split(maxsplit=1)
     start_param = args[1].strip() if len(args) > 1 else ""
+    from services import platform_acquisition as _pacq  # метка «-ig…»: источник клиента
+    start_param, touch_source = _pacq.split_source(start_param)
     # Share cards are public, but opening their workflows is a private bot action.
     if (start_param in SHARE_START_PARAMS or is_preview_start(start_param)
             or is_workspace_start(start_param)) and message.chat.type != "private":
@@ -346,6 +348,9 @@ async def cmd_start(message: Message, pool: asyncpg.Pool) -> None:
     except Exception:
         log_exc_swallow(log, "Не удалось обработать вход пользователя")
 
+    if touch_source and message.chat.type == "private":
+        _pacq.note_touch(pool, uid, start_param, touch_source)
+
     if message.chat.type == "private":
         # Каналы, куда бота добавили до первого /start: их кнопок человек ещё не видел.
         try:
@@ -391,40 +396,9 @@ async def cmd_start(message: Message, pool: asyncpg.Pool) -> None:
         await _open_shared_app_section(message, card)
         return
 
-    # pay_<plan> → redirect to subscription screen
     if start_param.startswith("pay_"):
-        from aiogram.utils.keyboard import InlineKeyboardBuilder
-        from bot.handlers.subscription import valid_period
-        plan_key = start_param[4:]  # e.g. "paid_3m"
-        # Срок из мини-аппа ведёт сразу к выбору способа оплаты этого срока.
-        from services import tiers as _tiers
-        months = None
-        if plan_key.endswith("m"):
-            months = valid_period(plan_key.rsplit("_", 1)[-1][:-1])
-        # pay_<тариф>_<N>m — тариф выбран в мини-аппе (pay_paid_3m — старый
-        # формат без тарифа: бот сначала спросит тариф).
-        tier = _tiers.coerce_tier(plan_key.split("_", 1)[0])
-        kb_pay = InlineKeyboardBuilder()
-        if months:
-            kb_pay.button(
-                text="💳 Выбрать способ оплаты" if tier else "💳 Выбрать тариф",
-                callback_data=SubCb(action="choose_period", plan="paid", months=months,
-                                    tier=tier),
-            )
-            what = (f"«{_tiers.name(tier)}» на {months} мес." if tier
-                    else f"Подписка на {months} мес.")
-        else:
-            kb_pay.button(text="💳 Перейти к оплате", callback_data=SubCb(action="menu"))
-            what = "Подписка"
-        kb_pay.button(text="🏠 Главное меню", callback_data="bm:main")
-        kb_pay.adjust(1)
-        await message.answer(
-            f"💳 <b>Оформление подписки</b>\n\n"
-            f"Тариф: <b>{what}</b>\n\n"
-            f"Нажмите кнопку ниже, чтобы выбрать способ оплаты:",
-            parse_mode="HTML",
-            reply_markup=kb_pay.as_markup(),
-        )
+        from bot.handlers.pay_start import open_pay_start
+        await open_pay_start(message, start_param[4:])
         return
 
     # about → описание проекта. Ссылку с этим параметром кладём в готовое

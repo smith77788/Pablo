@@ -2712,13 +2712,36 @@ async def _handle_turn(pool, bot_id: int, owner_id: int, chat_id: int,
     if order_confirmed and (persona.get("operator_username") or persona.get("operator_chat_id")):
         order_operator = {"username": persona.get("operator_username"),
                           "chat_id": persona.get("operator_chat_id")}
+    pay_btns = [] if promised else await _platform_pay_buttons(
+        owner_id, products, text, reply, dialog)
     return {"reply": reply, "handoff": promised, "silent": False, "operator": None,
             "handoff_by": "promise" if promised else None,
+            "pay_buttons": pay_btns,
             "order_id": order_id, "order_confirmed": order_confirmed,
             "order_changed": order_changed, "order_cancelled": bool(fin.get("cancelled")),
             "order_summary": order_summary, "order_operator": order_operator,
             "channels": channels or [], "persona_id": pid,
             "photos": _turn_photos(persona, products, text, reply)}
+
+
+async def _platform_pay_buttons(owner_id: int, products: list[dict], text: str,
+                                reply: str, dialog: dict | None) -> list[dict]:
+    """Кнопки оплаты тарифов Infragram под ответом менеджера администратора
+    платформы (services/platform_acquisition). У остальных владельцев — пусто.
+    Сбой не мешает ответу: без кнопки клиент всё равно получит текст."""
+    from services import platform_acquisition as pacq
+    if not pacq.is_platform_owner(owner_id):
+        return []
+    if not any(pacq.tier_of_product(p) for p in products or []):
+        return []
+    try:
+        username = await pacq.main_bot_username()
+        did = (dialog or {}).get("id")
+        src = pacq.dialog_source(int(did)) if did else None
+        return pacq.pay_buttons(products, text, reply, bot_username=username, source=src)
+    except Exception:
+        log.warning("persona: кнопки оплаты тарифа не собраны", exc_info=True)
+        return []
 
 
 def _turn_photos(persona: dict, products: list[dict], text: str, reply: str) -> list[dict]:

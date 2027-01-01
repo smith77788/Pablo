@@ -826,3 +826,10 @@ class TemplateCb(CallbackData, prefix="tpl"):
     action: str
     bot_id: int = 0
     template_id: int = 0
+
+
+class PlatformSalesCb(CallbackData, prefix="psl"):
+    """Продажа подписки Infragram менеджером продаж администратора платформы."""
+
+    action: str      # tiers
+    pid: int = 0

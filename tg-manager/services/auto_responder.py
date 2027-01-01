@@ -1949,6 +1949,11 @@ async def _process_bot(
                     _rkb = _channel_kb(_res.get("channels"))
                     if _bp_rows and not _res.get("handoff"):
                         _rkb = {"inline_keyboard": (_rkb or {}).get("inline_keyboard", []) + _bp_rows}
+                    # Тарифы Infragram у менеджера администратора платформы:
+                    # кнопка ведёт к оплате в главном боте (services/platform_acquisition).
+                    _pay_rows = [[b] for b in (_res.get("pay_buttons") or [])]
+                    if _pay_rows and not _res.get("handoff"):
+                        _rkb = {"inline_keyboard": _pay_rows + (_rkb or {}).get("inline_keyboard", [])}
                     if _reply:
                         # доставка «по-человечески»: печатает… → пауза → короткие реплики
                         await _deliver_sales_reply(http, token, chat_id, _reply, _rkb,
