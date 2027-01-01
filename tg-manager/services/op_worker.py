@@ -13418,6 +13418,7 @@ from services.op_drivers.content import (  # noqa: E402,F401  (после все
     _NICHE_COOLDOWN_H,
     _NICHE_PER_ACCOUNT,
     _NICHE_REACTIONS,
+    niche_asset_journal_row,
     _exec_ai_comment,
     _exec_clone_adapt,
     _exec_content_clone,
