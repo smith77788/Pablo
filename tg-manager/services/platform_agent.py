@@ -447,6 +447,9 @@ def render_report(data: dict) -> str:
     lines.append(f"📰 Постов в канал: {posts.get('count', 0)}"
                  + (f", просмотров у вчерашних: {posts['views']}" if posts.get("views") else ""))
     lines += render_lifecycle(data.get("lifecycle") or {})
+    if data.get("ads"):
+        lines.append("")
+        lines.append(html.escape(data["ads"]))
     if data.get("advice"):
         lines.append("")
         lines.append("💡 " + html.escape(data["advice"]))
@@ -552,6 +555,8 @@ async def collect_report(pool, now: datetime) -> dict:
             "WHERE owner_id=$1 AND published_at >= $2 AND published_at < $3", owner, start, end)
         data["posts"] = dict(row) if row else {}
     data["lifecycle"] = await lifecycle(pool, end - timedelta(days=7), end)
+    from services import ad_budget
+    data["ads"] = ad_budget.report_line(ad_budget.monthly_cap(), await ad_budget.used(pool))
     data["advice"] = advice(data)
     return data
 
