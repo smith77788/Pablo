@@ -1544,15 +1544,6 @@ async def cancel_operation_broadcast_rows(
     return [int(row["id"]) for row in rows]
 
 
-# Рассылку операции run_broadcast старт не поднимает мимо очереди.
-_HELD_BY_QUEUE = (
-    "EXISTS (SELECT 1 FROM operation_queue oq WHERE oq.op_type = 'run_broadcast' "
-    "AND oq.owner_id = b.created_by AND oq.params->>'broadcast_id' = b.id::text "
-    "AND (oq.scheduled_for > NOW() OR oq.pause_requested IS TRUE "
-    "OR oq.requires_approval IS TRUE OR oq.status NOT IN ('running', 'pending') "
-    "OR b.status = 'pending'))")
-
-
 async def get_interrupted_broadcasts(pool: asyncpg.Pool) -> list[dict]:
     """Рассылки, оборвавшиеся на рестарте процесса (status running/pending).
 
@@ -1580,6 +1571,7 @@ async def get_interrupted_broadcasts(pool: asyncpg.Pool) -> list[dict]:
             "WHERE b.status IN ('running', 'pending') AND " + _cancelled_owner)
     except Exception:
         pass
+    from services.broadcast_segment import HELD_BY_QUEUE as _HELD_BY_QUEUE
     rows = None
     # Без новых колонок — старая проекция; без проверки очереди — ничего.
     for cols in ("b.buttons, b.silent, b.scheduled_id, b.created_by, ", ""):

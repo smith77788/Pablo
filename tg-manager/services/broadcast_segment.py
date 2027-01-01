@@ -13,6 +13,16 @@ LOST = ("Сегмент получателей потерян. Выберите 
         "без них рассылка ушла бы всем подписчикам.")
 _BIGINT_MAX = (1 << 63) - 1
 
+# Рассылку операции run_broadcast старт процесса не поднимает мимо очереди:
+# расписание, пауза, одобрение и ещё не начатая отправка решаются операцией
+# (database/db.get_interrupted_broadcasts, алиасы b — broadcasts).
+HELD_BY_QUEUE = (
+    "EXISTS (SELECT 1 FROM operation_queue oq WHERE oq.op_type = 'run_broadcast' "
+    "AND oq.owner_id = b.created_by AND oq.params->>'broadcast_id' = b.id::text "
+    "AND (oq.scheduled_for > NOW() OR oq.pause_requested IS TRUE "
+    "OR oq.requires_approval IS TRUE OR oq.status NOT IN ('running', 'pending') "
+    "OR b.status = 'pending'))")
+
 
 def targets(data: dict) -> tuple[bool, list[int] | None]:
     """(годится ли, список id или None = вся аудитория)."""
