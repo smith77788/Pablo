@@ -289,11 +289,6 @@ async def _readiness(pool, owner_id: int, params: dict) -> dict | None:
 
 # Ключи списков целей в params, по которым ищем пересечения с идущими
 # операциями: те же, что берёт _readiness, плюс каналы.
-_CONFLICT_ACC_SQL = " || ".join(
-    f"(CASE WHEN jsonb_typeof(q.params->'{k}') = 'array' THEN q.params->'{k}' ELSE '[]'::jsonb END)"
-    for k in _ACCOUNT_LISTS)
-
-
 async def _conflicts(pool, owner_id: int, params: dict) -> dict | None:
     """Конфликты целей до запуска (ТЗ 27.05, раздел 05: «conflicts»,
     «Operation simulation: possible conflicts»).
@@ -316,7 +311,12 @@ async def _conflicts(pool, owner_id: int, params: dict) -> dict | None:
         rows = await pool.fetch(
             "SELECT q.id, q.op_type, COALESCE(q.label, '') AS label, "
             "(SELECT COUNT(DISTINCT v) FROM jsonb_array_elements_text("
-            f"{_CONFLICT_ACC_SQL}) v WHERE (CASE WHEN v ~ '^[0-9]{{1,18}}$' THEN v::bigint END) = ANY($3::bigint[])) AS acc_n, "
+            # Списки аккаунтов — те же ключи, что в _ACCOUNT_LISTS; текстом, а не
+            # подстановкой, чтобы проверка SQL по схеме видела запрос целиком.
+            "(CASE WHEN jsonb_typeof(q.params->'account_ids') = 'array' THEN q.params->'account_ids' ELSE '[]'::jsonb END) || "
+            "(CASE WHEN jsonb_typeof(q.params->'acc_ids') = 'array' THEN q.params->'acc_ids' ELSE '[]'::jsonb END) || "
+            "(CASE WHEN jsonb_typeof(q.params->'accounts') = 'array' THEN q.params->'accounts' ELSE '[]'::jsonb END)"
+            ") v WHERE (CASE WHEN v ~ '^[0-9]{1,18}$' THEN v::bigint END) = ANY($3::bigint[])) AS acc_n, "
             "(SELECT COUNT(DISTINCT v) FROM jsonb_array_elements_text("
             "CASE WHEN jsonb_typeof(q.params->'channel_ids') = 'array' THEN q.params->'channel_ids' "
             "ELSE '[]'::jsonb END) v WHERE (CASE WHEN v ~ '^-?[0-9]{1,18}$' THEN v::bigint END) = ANY($4::bigint[])) AS ch_n "
