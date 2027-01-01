@@ -699,6 +699,7 @@ async def tick(pool, bot) -> dict:
             out[name] = None
     boot = out.get("bootstrap") or {}
     if boot.get("problems"):
+        log.info("platform_agent: настройка не закончена: %s", "; ".join(boot["problems"]))
         await _tell_problems(pool, bot, boot["problems"])
     return out
 
