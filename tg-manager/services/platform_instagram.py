@@ -15,9 +15,10 @@
     карточка 1080×1080 рисуется по запросу (`render_card`, Pillow) на
     /ig/card/<key>.jpg. В углу каждой — «ИИ-агент Infragram».
   * ПУБЛИКАЦИЯ. Официальный Instagram API (вход через Instagram): контейнер
-    /{ig-id}/media → ожидание FINISHED → /{ig-id}/media_publish. Статус
-    «publishing» ставится ДО публикации: при неясном исходе повтора нет,
-    пост помечается uncertain, а администратор получает тревогу.
+    /{ig-id}/media (publishing с id контейнера в media_id) → на этом или следующем такте, когда он
+    FINISHED, /{ig-id}/media_publish. Статус «publishing» ставится ДО вызова:
+    при неясном исходе повтора нет, пост помечается uncertain, а администратор
+    получает тревогу.
 
 Ничего не происходит без PLATFORM_AGENT=on и без подключённого в мини-аппе
 профессионального аккаунта администратора с правом публикации.
@@ -29,7 +30,7 @@ import io
 import logging
 import re
 import secrets
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 log = logging.getLogger(__name__)
 
@@ -40,6 +41,7 @@ _KEY = re.compile(r"^[0-9a-f]{16}$")
 CAPTION_MAX = 2000
 AI_LABEL = "ИИ-агент Infragram"
 PUBLISH_SCOPES = ("instagram_business_content_publish",)
+WAIT_LIMIT = timedelta(hours=1)        # столько ждём, пока Instagram готовит картинку
 
 # Девять постов знакомства: заголовок карточки и подпись. {prices} и {disc} —
 # из тех же мест, что и счёт подписки (services/tiers, PERIOD_DISCOUNTS).
@@ -264,36 +266,78 @@ def card_url(key: str) -> str:
     return f"{base}{CARD_PATH.format(key=key)}" if base.startswith("https://") else ""
 
 
-async def publish_one(pool, acc: dict, post: dict) -> str:
-    """Опубликовать пост. Возвращает id медиа; InstagramError — отказ Instagram."""
+async def start_container(acc: dict, post: dict) -> str:
+    """Создать контейнер поста в Instagram. Возвращает его id; InstagramError — отказ."""
     from services import instagram as ig
     from services.token_vault import decrypt_token
-    token = decrypt_token(acc["token_enc"])
     url = card_url(post["key"])
     if not url:
         raise ig.InstagramError("Не задан PUBLIC_BASE_URL: Instagram не сможет скачать картинку.", 503)
-    ig_id = acc["instagram_id"]
-    made = await ig._graph("POST", f"{ig_id}/media", token,
+    made = await ig._graph("POST", f"{acc['instagram_id']}/media", decrypt_token(acc["token_enc"]),
                            params={"image_url": url, "caption": post["caption"]})
     container = str(made.get("id") or "")
     if not container:
         raise ig.InstagramError("Instagram не создал пост.", 502, uncertain=True)
-    for _ in range(12):
-        st = await ig._graph("GET", container, token, params={"fields": "status_code"})
-        code = st.get("status_code")
-        if code == "FINISHED":
-            break
-        if code in ("ERROR", "EXPIRED"):
-            raise ig.InstagramError("Instagram не принял картинку поста.", 409)
-        await asyncio.sleep(5)
-    pub = await ig._graph("POST", f"{ig_id}/media_publish", token,
+    return container
+
+
+async def finish_container(acc: dict, container: str) -> str | None:
+    """Опубликовать готовый контейнер: id медиа, None — Instagram ещё готовит картинку.
+
+    Ожидания в цикле нет: не готов — следующий такт агента (через 10 минут)
+    спросит снова."""
+    from services import instagram as ig
+    from services.token_vault import decrypt_token
+    token = decrypt_token(acc["token_enc"])
+    st = await ig._graph("GET", container, token, params={"fields": "status_code"})
+    code = st.get("status_code")
+    if code in ("ERROR", "EXPIRED"):
+        raise ig.InstagramError("Instagram не принял картинку поста.", 409)
+    if code != "FINISHED":
+        return None
+    pub = await ig._graph("POST", f"{acc['instagram_id']}/media_publish", token,
                           params={"creation_id": container})
     return str(pub.get("id") or "")
 
 
+async def _fail(pool, bot, owner: int, post_id: int, e) -> None:
+    from database import db
+    status = "uncertain" if e.uncertain else "failed"
+    await pool.execute("UPDATE platform_ig_posts SET status=$2, error=$3 WHERE id=$1",
+                       post_id, status, e.message[:300])
+    if await db.notify_dedup_ok(pool, owner, f"platform_ig:{status}", 6 * 3600):
+        try:
+            await bot.send_message(owner, f"⚠️ Пост в Instagram не вышел: {e.message}")
+        except Exception:
+            log.warning("platform_instagram: тревога не отправлена", exc_info=True)
+
+
+async def _advance_waiting(pool, bot, owner: int, acc: dict) -> str | None:
+    """Довести пост, чей контейнер Instagram ещё готовил на прошлом такте."""
+    from services import instagram as ig
+    row = await pool.fetchrow("SELECT id, slug, media_id, published_at FROM platform_ig_posts "
+                              "WHERE status='publishing' AND media_id IS NOT NULL "
+                              "ORDER BY id LIMIT 1")
+    if row is None:
+        return None
+    try:
+        media = await finish_container(acc, row["media_id"])
+    except ig.InstagramError as e:
+        await _fail(pool, bot, owner, row["id"], e)
+        return None
+    if media is None:
+        if row["published_at"] and datetime.now(timezone.utc) - row["published_at"] > WAIT_LIMIT:
+            await _fail(pool, bot, owner, row["id"],
+                        ig.InstagramError("Instagram час не мог подготовить картинку.", 409))
+        return None
+    await pool.execute("UPDATE platform_ig_posts SET status='published', media_id=$2 WHERE id=$1",
+                       row["id"], media)
+    log.info("platform_instagram: опубликован %s", row["slug"])
+    return row["slug"]
+
+
 async def tick(pool, bot, now: datetime | None = None) -> dict:
     """Один такт: очередь, окно, публикация. Возвращает, что произошло."""
-    from database import db
     from services import instagram as ig
     from services import platform_agent
     out: dict = {"published": None}
@@ -305,6 +349,13 @@ async def tick(pool, bot, now: datetime | None = None) -> dict:
         out["problem"] = "no_account"
         return out
     await ensure_seed(pool)
+    done = await _advance_waiting(pool, bot, owner, acc)
+    if done:
+        out["published"] = done
+        return out
+    if await pool.fetchval("SELECT 1 FROM platform_ig_posts WHERE status='publishing' "
+                           "AND media_id IS NOT NULL LIMIT 1"):
+        return out
     now = now or datetime.now(timezone.utc)
     tz = platform_agent._local_tz()
     rows = await pool.fetch(
@@ -341,20 +392,13 @@ async def tick(pool, bot, now: datetime | None = None) -> dict:
     if not took:
         return out
     try:
-        media = await publish_one(pool, acc, dict(post))
+        container = await start_container(acc, dict(post))
     except ig.InstagramError as e:
-        status = "uncertain" if e.uncertain else "failed"
-        await pool.execute("UPDATE platform_ig_posts SET status=$2, error=$3 WHERE id=$1",
-                           post["id"], status, e.message[:300])
-        if await db.notify_dedup_ok(pool, owner, f"platform_ig:{status}", 6 * 3600):
-            try:
-                await bot.send_message(owner, f"⚠️ Пост в Instagram не вышел: {e.message}")
-            except Exception:
-                log.warning("platform_instagram: тревога не отправлена", exc_info=True)
+        await _fail(pool, bot, owner, post["id"], e)
         out["error"] = e.message
         return out
-    await pool.execute("UPDATE platform_ig_posts SET status='published', media_id=$2 WHERE id=$1",
-                       post["id"], media)
-    out["published"] = post["slug"]
-    log.info("platform_instagram: опубликован %s", post["slug"])
+    # Контейнер создан: publishing + media_id = «Instagram готовит картинку».
+    await pool.execute("UPDATE platform_ig_posts SET media_id=$2 WHERE id=$1",
+                       post["id"], container)
+    out["published"] = await _advance_waiting(pool, bot, owner, acc)
     return out
