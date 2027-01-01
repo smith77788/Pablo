@@ -1639,6 +1639,10 @@ async def main() -> None:
         # (профиль, контент-план, посты, статистика, отчёт) — без участия владельца.
         from services import channel_admin_runner
         _spawn(_resilient("channel_admin_runner", channel_admin_runner.run, pool, bot))
+        # Агент роста самого Infragram: менеджер, дожим, отчёт, сторож
+        # (services/platform_agent; ничего не делает без PLATFORM_AGENT=on).
+        from services import platform_agent as _platform_agent
+        _spawn(_resilient("platform_agent", _platform_agent.run, pool, bot))
         # Telegram Behavior Radar: сводки о поведении самого Telegram для канала
         # сообщества (services/telegram_radar). Без TELEGRAM_RADAR_ENABLED только спит.
         from services import telegram_radar
