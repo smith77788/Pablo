@@ -1,21 +1,4 @@
-"""«О бизнесе»: неудача разбора называет настоящую причину и не теряет текст.
-
-ЧТО ЛОМАЛОСЬ (23.12, скрин владельца). Шаг 2 мастера «Запуск менеджера»:
-описание и ссылка на канал, «Дальше» — тост «ИИ сейчас не смог разобрать
-описание, попробуйте ещё раз». Одна фраза на всё: ИИ не ответил, исчерпан
-лимит, модель отказалась, ответ оборвался. Повтор не помогал, а описание
-пропадало, и шаг не шёл дальше.
-
-Две причины были в самом коде, а не в тексте владельца:
-* 900 токенов на ответ: восемь вопросов и поля по-русски не влезали, JSON
-  обрывался посреди faq и не разбирался, хотя модель всё сделала;
-* 25 секунд на ответ бесплатной модели при тосте «займёт до минуты».
-
-ЧТО ТЕПЕРЬ. Запас токенов и времени; оборванный JSON — одна повторная
-попытка; отказ модели не повторяется и не обходится. Причина говорится
-словами. Описание владельца, которое ИИ не разложил, сохраняется как есть в
-«О компании» — переписывать его не нужно. Неразобранная ссылка не держит шаг.
-"""
+"""Private autofill returns an explicit refusal and preserves the owner draft."""
 from __future__ import annotations
 
 import asyncio
@@ -29,51 +12,25 @@ from services import sales_setup as ss
 TEXT = "Ивент-сервис: праздники под ключ, доставка декора и шаров по Москве."
 
 
-def _replies(monkeypatch, *texts, limited=False):
+def test_private_autofill_does_not_retry_or_claim_model_result(monkeypatch):
     calls = []
-
-    async def fake_chat(messages, **kw):
-        calls.append(kw)
-        t = texts[min(len(calls) - 1, len(texts) - 1)]
-        r = ai_gateway.AiReply(text=t, provider="p", model="m")
-        r.limited = limited
-        return r
-
+    async def fake_chat(*a, **k):
+        calls.append(k)
+        return ai_gateway.AiReply(text='{"company_name": "synthetic"}')
     monkeypatch.setattr(ai_gateway, "chat", fake_chat)
-    return calls
-
-
-def test_the_answer_has_room_for_eight_questions(monkeypatch):
-    calls = _replies(monkeypatch, '{"company_name": "Шары", "faq": []}')
-    out = asyncio.run(ss.autofill(1, TEXT))
-    assert out["fields"] == {"company_name": "Шары"}
-    assert calls[0]["max_tokens"] >= 2000 and calls[0]["timeout"] >= 40
-
-
-def test_a_cut_json_is_tried_once_more(monkeypatch):
-    calls = _replies(monkeypatch, '{"company_name": "Шары", "faq": [{"q": "Доста',
-                     '{"company_name": "Шары"}')
-    assert asyncio.run(ss.autofill(1, TEXT))["fields"] == {"company_name": "Шары"}
-    assert len(calls) == 2
-
-
-def test_a_declined_text_is_not_retried_and_says_so(monkeypatch):
-    calls = _replies(monkeypatch, "Извините, я не могу помочь с этим запросом.")
-    with pytest.raises(ss.AutofillError) as e:
+    with pytest.raises(ss.AutofillError) as exc:
         asyncio.run(ss.autofill(1, TEXT))
-    assert e.value.kind == "declined" and "отказался" in str(e.value)
-    assert len(calls) == 1, "отказ модели не обходится повторами"
+    assert exc.value.kind == "privacy"
+    assert "локальная модель недоступна" in str(exc.value)
+    assert not calls
 
 
-@pytest.mark.parametrize("limited,phrase", [
-    (True, ai_gateway.LIMIT_MESSAGE),
-    (False, "не отвечает"),
+@pytest.mark.parametrize("text,limited,kind", [
+    (None, True, "unavailable"), (None, False, "unavailable"),
+    ("отказ", False, "declined"), ('{"company_name":', False, "broken"),
 ])
-def test_no_answer_names_the_reason(monkeypatch, limited, phrase):
-    _replies(monkeypatch, None, limited=limited)
-    with pytest.raises(ss.AutofillError) as e:
-        asyncio.run(ss.autofill(1, TEXT))
-    assert e.value.kind == "unavailable" and phrase in str(e.value)
+def test_legacy_response_classifier_remains_distinct(text, limited, kind):
+    assert ss.autofill_failure(text, limited=limited, errors=[]).kind == kind
 
 
 def test_the_old_catch_all_phrase_is_gone():

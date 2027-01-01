@@ -129,9 +129,11 @@ def setup_routes(app: web.Application, pool) -> None:
         try:
             out = await _ss.autofill(uid, text)
         except _ss.AutofillError as e:
-            # Это слова самого владельца: не разобранные ИИ, они всё равно
-            # описывают бизнес. Сохраняем их как есть и говорим почему.
-            out = _ss.keep_own_words(text, e)
+            # Не записываем исходный текст до отдельного применения.
+            try:
+                out = _ss.keep_own_words(text, e)
+            except ValueError as invalid:
+                return _err(str(invalid), 400)
         except ValueError as e:
             return _err(str(e), 400)
         except Exception as exc:
