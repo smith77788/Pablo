@@ -1621,6 +1621,10 @@ async def main() -> None:
         # второй и седьмой день, пока не подключено (services/vault_nudge.py).
         from services import vault_nudge
         _spawn(_resilient("vault_nudge", vault_nudge.run, pool, bot))
+        # Напоминания в триале без первого результата — ровно два, на второй и
+        # пятый день, со следующим шагом чеклиста (services/trial_nudges.py).
+        from services import trial_nudges
+        _spawn(_resilient("trial_nudges", trial_nudges.run, pool, bot))
         # Сторож прокси: фоновой проверки не было вовсе — is_alive обновлялся
         # только вручную, и молча умерший прокси продолжал раздавать аккаунтам
         # сетевые ошибки. Снаружи это выглядит как «сломались аккаунты».
