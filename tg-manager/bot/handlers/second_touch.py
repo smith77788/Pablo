@@ -42,18 +42,29 @@ async def cb_touch(call: CallbackQuery, pool=None) -> None:
             "✏️ Хорошо, это касание за вами: я его не отправлял.")
         await call.answer()
         return
+    blocked = st.send_blocked(dialog)
+    if blocked:
+        if not st.touches_off(dialog):
+            await st.turn_off(pool, dialog_id)
+        await call.message.edit_text(blocked)
+        await call.answer()
+        return
+    if n in st.touches_done(dialog):
+        await call.message.edit_text("📨 Это касание уже ушло клиенту.")
+        await call.answer()
+        return
+    question = st.client_question(dialog.get("history"))
     body = st.draft(
-        n, question=st.client_question(dialog.get("history")),
-        product=st.product_of(await st.products_of(pool, dialog.get("persona_id")),
-                              st.client_question(dialog.get("history"))),
+        n, question=question,
+        product=st.product_of(await st.products_of(pool, dialog.get("persona_id")), question),
         persona=await st.persona_of(pool, dialog.get("persona_id")))
     async with aiohttp.ClientSession() as http:
-        ok = await st.send_touch(pool, http, dialog=dialog, n=n, body=body)
-    if ok:
+        err = await st.send_touch(pool, http, dialog=dialog, n=n, body=body, bot=call.bot)
+    if err is None:
         await call.message.edit_text("📨 Отправлено клиенту.")
         await call.answer()
     else:
-        await call.answer("Не отправилось: проверьте, активна ли точка", show_alert=True)
+        await call.answer(("Не отправилось: " + err)[:190], show_alert=True)
 
 
 @router.message(Command("touch"), F.chat.type == "private")
@@ -64,7 +75,7 @@ async def cmd_touch(message: Message, pool=None) -> None:
                              reply_markup=terminal_kb())
         return
     uid = int(message.from_user.id)
-    rows = [r for r in await st.due(pool) if int(r["owner_id"]) == uid]
+    rows = await st.due(pool, owner_id=uid)
     if not rows:
         await message.answer(
             "📨 <b>Подготовленные касания</b>\n\nСейчас готовить нечего: все, кто "

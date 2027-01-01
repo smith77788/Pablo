@@ -1942,7 +1942,8 @@ async function spOrders(pid, keep) {
 // правки персоны. Бэкенд — services/ai_quality.py, /api/miniapp/sales/ai-*.
 let SP_AI_ROWS = [], SP_AI_TOTAL = 0, SP_AI_ONLY = '';
 const SP_AI_GUARD = { price: '💲 цена не из прайса', discount: '🏷 скидка сверх лимита',
-                      injection: '🛡 попытка сменить правила' };
+                      injection: '🛡 попытка сменить правила',
+                      leak: '🛡 ответ подменён: данные сервера' };
 const SP_AI_TASK = { customer: 'ответы клиентам', background: 'выжимки диалогов',
                      assistant: 'помощник' };
 

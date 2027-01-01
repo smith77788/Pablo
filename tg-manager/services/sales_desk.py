@@ -496,11 +496,15 @@ def target_label(t: dict) -> str:
 
 
 async def deliver_staff_text(pool, http, bot, owner_id: int, bot_id: int, customer: int,
-                             text: str) -> str | None:
+                             text: str, *, record: bool = True) -> str | None:
     """Ответ человека клиенту от имени менеджера продаж. None — ушло, иначе причина.
 
     Бот точки — сообщением этого бота. Аккаунт — через бизнес-бота Telegram от
-    имени аккаунта (account_reply_route); без него отсюда не пишем."""
+    имени аккаунта (account_reply_route); без него отсюда не пишем.
+
+    record=False — отправить тем же путём, но не считать ответом человека
+    (on_staff_reply не зовётся): так уходит подготовленное второе касание
+    (services/second_touch), которое бот пишет по нажатию владельца."""
     if int(bot_id) > 0:
         from database import db
         row = await pool.fetchrow(
@@ -538,7 +542,8 @@ async def deliver_staff_text(pool, http, bot, owner_id: int, bot_id: int, custom
             log.warning("sales_desk: ответ через бизнес-бота не ушёл acc=%s: %s",
                         -int(bot_id), exc)
             return "Telegram не принял сообщение от имени аккаунта, попробуйте ещё раз."
-    await on_staff_reply(pool, int(bot_id), int(customer), text, int(owner_id))
+    if record:
+        await on_staff_reply(pool, int(bot_id), int(customer), text, int(owner_id))
     return None
 
 

@@ -146,6 +146,9 @@ class AiReply:
     latency_ms: int = 0
     limited: bool = False
     privacy_blocked: bool = False
+    # Ответ модели живому собеседнику подменён безопасной фразой: в нём был
+    # секрет, имя машины или вывод команды (services/client_probe.reply_leak).
+    guarded: Optional[str] = None
 
     @property
     def ok(self) -> bool:
@@ -420,6 +423,11 @@ async def chat(messages: list[dict], *, task: str = TASK_CUSTOMER,
         reply.errors.append(f"{LIMIT_MESSAGE}: тариф {info.get('plan')}, "
                             f"{info.get('used')} из {info.get('limit')}")
         return reply
+    if task == TASK_CUSTOMER:
+        # Собеседник — посторонний человек: ИИ не выполняет команд, не говорит
+        # о сервере и не изображает вывод (services/client_probe).
+        from services import client_probe
+        messages = client_probe.harden(messages)
     system = "\n\n".join(str(m.get("content") or "") for m in messages
                          if m.get("role") == "system")
     history = [m for m in messages if m.get("role") != "system"]
@@ -445,6 +453,14 @@ async def chat(messages: list[dict], *, task: str = TASK_CUSTOMER,
     if task == TASK_CUSTOMER:
         from services import ai_watch  # сторож: все модели молчат → тревога админам
         ai_watch.note(reply.ok, reply.errors, limited=reply.limited)
+        # Уже после сторожа: подменённый ответ — не сбой моделей.
+        from services import client_probe
+        leak = client_probe.reply_leak(reply.text or "")
+        if leak:
+            log.warning("ai_gateway: ответ собеседнику подменён (%s), owner=%s",
+                        leak, owner_id)
+            reply.guarded = leak
+            reply.text = client_probe.GUARDED_REPLY
     return reply
 
 
