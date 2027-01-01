@@ -748,6 +748,10 @@
    "kind": "bot_command",
    "title": "/plan"
   },
+  "bot_cmd:/platform_sales": {
+   "kind": "bot_command",
+   "title": "/platform_sales"
+  },
   "bot_cmd:/post": {
    "kind": "bot_command",
    "title": "/post"
@@ -9119,7 +9123,6 @@
     "/api/miniapp/url_ticket",
     "/api/miniapp/vault/analytics",
     "/api/miniapp/vault/owners",
-    "/api/miniapp/vault/status",
     "/api/miniapp/vlayer/analytics",
     "/api/miniapp/vlayer/overview",
     "/api/miniapp/workflows"
@@ -10115,8 +10118,7 @@
     "/api/miniapp/uch/crm/settings",
     "/api/miniapp/uch/crm/wish-notify",
     "/api/miniapp/uch/crm/wishes",
-    "/api/miniapp/uch/export/csv",
-    "/api/miniapp/vault/chat"
+    "/api/miniapp/uch/export/csv"
    ]
   },
   "tile:Гео-сеть": {
