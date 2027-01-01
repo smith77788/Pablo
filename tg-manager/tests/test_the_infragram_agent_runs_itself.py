@@ -80,6 +80,8 @@ def test_channel_settings_pass_the_administrators_own_validation():
     assert errors == []
     assert clean["lead_contact"] == "https://t.me/MainBot?start=src-igcchannel"
     assert payload["publish_mode"] == "auto"
+    # Владелец: «Посты на русском всегда».
+    assert clean["lang"] == "ru"
 
 
 def test_the_agent_is_off_unless_switched_on(monkeypatch):

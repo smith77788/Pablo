@@ -45,7 +45,8 @@ TICK_SECONDS = 600
 PERSONA_SETTING = "platform_agent_persona"
 SHOP_SETTING = "platform_agent_shop"
 PERSONA_NAME = "Менеджер Infragram"
-CHANNEL_SOURCE = "cchannel"          # метка ссылок из постов канала платформы
+CHANNEL_SOURCE = "cchannel"
+POSTS_LANG = "ru"                    # владелец 01.01.2027: «Посты на русском всегда»          # метка ссылок из постов канала платформы
 REPORT_HOUR_LOCAL = 9
 LOCAL_TZ = "Europe/Kyiv"
 ALERT_COOLDOWN_S = 6 * 3600
@@ -160,6 +161,7 @@ def va_payload(bot_username: str) -> dict:
         "window_end": 20,
         "tz_offset": 2,
         "publish_mode": "auto",
+        "lang": POSTS_LANG,
     }
 
 
@@ -272,6 +274,11 @@ async def bootstrap(pool) -> dict:
                 bot_u = await pacq.main_bot_username()
                 await channel_admin.install(pool, owner, int(ch["channel_id"]), va_payload(bot_u))
                 log.info("platform_agent: администратор канала @%s установлен", username)
+            elif (admin.get("lang") or "") != POSTS_LANG:
+                # Язык постов — решение владельца, а не догадка по профилю канала.
+                await pool.execute("UPDATE va_channel_admin SET lang=$3, updated_at=now() "
+                                   "WHERE owner_id=$1 AND channel_id=$2",
+                                   owner, int(ch["channel_id"]), POSTS_LANG)
             out["channel"] = username
     return out
 
