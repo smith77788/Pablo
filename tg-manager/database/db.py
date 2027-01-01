@@ -1430,7 +1430,7 @@ async def create_broadcast(
     if not message_text or not message_text.strip():
         raise ValueError("message_text must not be empty")
 
-    target_json = _json.dumps(target_user_ids) if target_user_ids else None
+    target_json = None if target_user_ids is None else _json.dumps(target_user_ids)
     buttons_json = _json.dumps(buttons) if buttons else None
     # ССЫЛКА НА РАСПИСАНИЕ ПИШЕТСЯ ТЕМ ЖЕ INSERT, что и сама рассылка
     # (schema_v298). Отдельным запросом её писать нельзя: в зазоре между
@@ -1544,15 +1544,6 @@ async def cancel_operation_broadcast_rows(
     return [int(row["id"]) for row in rows]
 
 
-# Рассылку операции run_broadcast старт не поднимает мимо очереди.
-_HELD_BY_QUEUE = (
-    "EXISTS (SELECT 1 FROM operation_queue oq WHERE oq.op_type = 'run_broadcast' "
-    "AND oq.owner_id = b.created_by AND oq.params->>'broadcast_id' = b.id::text "
-    "AND (oq.scheduled_for > NOW() OR oq.pause_requested IS TRUE "
-    "OR oq.requires_approval IS TRUE OR oq.status NOT IN ('running', 'pending') "
-    "OR b.status = 'pending'))")
-
-
 async def get_interrupted_broadcasts(pool: asyncpg.Pool) -> list[dict]:
     """Рассылки, оборвавшиеся на рестарте процесса (status running/pending).
 
@@ -1580,13 +1571,14 @@ async def get_interrupted_broadcasts(pool: asyncpg.Pool) -> list[dict]:
             "WHERE b.status IN ('running', 'pending') AND " + _cancelled_owner)
     except Exception:
         pass
+    from services.broadcast_segment import HELD_BY_QUEUE as _HELD_BY_QUEUE
     rows = None
     # Без новых колонок — старая проекция; без проверки очереди — ничего.
     for cols in ("b.buttons, b.silent, b.scheduled_id, b.created_by, ", ""):
         try:
             rows = await pool.fetch(
                 "SELECT b.id, b.bot_id, b.message_text, b.photo_file_id, b.target_user_ids, "
-                + cols + "m.token FROM broadcasts b JOIN managed_bots m ON m.bot_id = b.bot_id "
+                "jsonb_typeof(b.target_user_ids) AS target_kind, " + cols + "m.token FROM broadcasts b JOIN managed_bots m ON m.bot_id = b.bot_id "
                 "WHERE b.status IN ('running', 'pending') AND m.is_active = TRUE "
                 "AND m.token IS NOT NULL AND NOT " + _cancelled_owner
                 + " AND NOT " + _HELD_BY_QUEUE + " ORDER BY b.id")
@@ -1596,17 +1588,15 @@ async def get_interrupted_broadcasts(pool: asyncpg.Pool) -> list[dict]:
     if rows is None:
         return []
     from services.token_vault import decrypt_token as _dt
+    from services import broadcast_segment as _bs
     out: list[dict] = []
     for r in rows:
         d = dict(r)
         if d.get("token"):
             d["token"] = _dt(d["token"])
-        tgt = d.get("target_user_ids")
-        if isinstance(tgt, str):
-            try:
-                d["target_user_ids"] = _json.loads(tgt)
-            except Exception:
-                d["target_user_ids"] = None
+        ok, d["target_user_ids"] = _bs.receipt(d.pop("target_kind"), d["target_user_ids"])
+        if not ok:
+            continue  # испорченный список получателей не становится «всем»
         btns = d.get("buttons")
         if isinstance(btns, str):
             try:
