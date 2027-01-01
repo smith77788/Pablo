@@ -142,8 +142,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5]
-    name: pytest (часть ${{ matrix.shard }} из 5)
+        shard: [1, 2, 3, 4, 5, 6, 7]
+    name: pytest (часть ${{ matrix.shard }} из 7)
     # Предел нужен: без него зависший тест удерживает runner до стандартного
     # шестичасового лимита GitHub и при частых push накапливает очередь
     # прогонов вместо быстрого красного сигнала.
@@ -157,6 +157,10 @@ jobs:
     # Теперь предел — на ЧАСТЬ: она идёт около пятой части набора (5–7 минут
     # вместе с установкой в ноябре), предел с большим запасом. Рост виден
     # заранее: каждая часть печатает свои самые долгие тесты (--durations).
+    #
+    # 31.12.2026: при пяти частях одна из них каждый прогон упиралась в эти
+    # 30 минут (на рабочей ветке и в PR, на 75–99% набора) и становилась
+    # CANCELLED — та же немая дыра, что в октябре. Частей теперь семь.
     timeout-minutes: 30
     defaults:
       run:
@@ -386,7 +390,7 @@ jobs:
         # веса частей (`python -m tests.sharding --update *.xml`).
         env:
           INFRAGRAM_TEST_DSN: postgresql://postgres:postgres@127.0.0.1:5432/infra
-          INFRAGRAM_TEST_SHARD: ${{ matrix.shard }}/5
+          INFRAGRAM_TEST_SHARD: ${{ matrix.shard }}/7
           INFRAGRAM_TEST_REQUIRE_TYPESCRIPT: "1"
         run: |
           set -o pipefail
