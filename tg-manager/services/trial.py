@@ -55,7 +55,8 @@ def trial_days() -> int:
 
 
 async def is_eligible(pool, owner_id: int, *, need_account: bool = True,
-                      channel_id: Optional[int] = None) -> bool:
+                      channel_id: Optional[int] = None,
+                      bot_id: Optional[int] = None) -> bool:
     """Может ли владелец получить триал прямо сейчас.
 
     need_account=False — проверка «триал ещё не использован» без требования
@@ -98,10 +99,31 @@ async def is_eligible(pool, owner_id: int, *, need_account: bool = True,
         return referral_guard.bonus_allowed(owner_id) and not await pool.fetchval(
             "SELECT 1 FROM va_bot_channels c JOIN subscription_trials t ON t.owner_id=c.owner_id "
             "WHERE c.channel_id=$1 AND c.owner_id<>$2 LIMIT 1", int(channel_id), int(owner_id))
+    if bot_id is not None and not row["has_alive"]:
+        # Вместо аккаунта — бот продавца (путь «Продавать в Telegram»): ему
+        # аккаунт не нужен, а ИИ-менеджер и «Входящие» платные, и без триала
+        # продавец упирался в оплату раньше первого диалога с клиентом. Бот
+        # должен быть живым ботом этого владельца; один бот открывает один
+        # триал — его id пишется в account_tg_user_ids (бот в Telegram — тоже
+        # пользователь, id не пересекаются), и бот, уже открывший триал
+        # другому владельцу, второй не даёт. Свежий Telegram-профиль владельца
+        # триал так не получает, как и с каналом.
+        from services import referral_guard
+        if not referral_guard.bonus_allowed(owner_id):
+            return False
+        own = await pool.fetchval(
+            "SELECT 1 FROM managed_bots WHERE bot_id=$1 AND added_by=$2 "
+            "AND is_active IS NOT FALSE", int(bot_id), int(owner_id))
+        if not own:
+            return False
+        return not await pool.fetchval(
+            "SELECT 1 FROM subscription_trials WHERE owner_id<>$2 "
+            "AND $1 = ANY(account_tg_user_ids) LIMIT 1", int(bot_id), int(owner_id))
     return bool(row["has_alive"]) or not need_account
 
 
-async def maybe_grant(pool, owner_id: int, *, channel_id: Optional[int] = None) -> Optional[datetime]:
+async def maybe_grant(pool, owner_id: int, *, channel_id: Optional[int] = None,
+                      bot_id: Optional[int] = None) -> Optional[datetime]:
     """Выдать триал, если положен. Возвращает срок окончания или None.
 
     Идемпотентно и безопасно при гонке: строка триала и строка подписки
@@ -112,13 +134,15 @@ async def maybe_grant(pool, owner_id: int, *, channel_id: Optional[int] = None) 
     if days <= 0:
         return None
     try:
-        if not await is_eligible(pool, owner_id, channel_id=channel_id):
+        if not await is_eligible(pool, owner_id, channel_id=channel_id, bot_id=bot_id):
             return None
         async with pool.acquire() as conn:
             async with conn.transaction():
                 tg_ids = [int(r["tg_user_id"]) for r in await conn.fetch(
                     "SELECT DISTINCT tg_user_id FROM tg_accounts "
                     "WHERE owner_id=$1 AND tg_user_id IS NOT NULL", owner_id)]
+                if bot_id is not None and int(bot_id) not in tg_ids:
+                    tg_ids.append(int(bot_id))  # след: этот бот уже открыл триал
                 expires = await conn.fetchval(
                     "INSERT INTO subscription_trials(owner_id, granted_at, expires_at, "
                     "days, account_tg_user_ids) "

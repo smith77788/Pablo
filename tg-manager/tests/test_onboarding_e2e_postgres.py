@@ -21,6 +21,7 @@ DSN = os.getenv("INFRAGRAM_TEST_DSN", "")
 OWNER = 88_100_001
 OTHER = 88_100_002
 OWNERS = (OWNER, OTHER)
+SELLER_BOT = 7_700_100_001
 
 _LOOP: "asyncio.AbstractEventLoop | None" = None
 
@@ -42,6 +43,8 @@ async def _clean(p):
                    ("user_proxies", "owner_id"), ("onboarding_goals", "owner_id"),
                    ("contact_crm", "owner_id"), ("unified_contacts", "owner_id")):
         await p.execute(f"DELETE FROM {t} WHERE {col} = ANY($1::bigint[])", list(OWNERS))
+    await p.execute("DELETE FROM managed_bots WHERE added_by = ANY($1::bigint[]) "
+                    "OR bot_id = ANY($2::bigint[])", list(OWNERS), [SELLER_BOT])
     from bot.utils.subscription import invalidate_plan_cache
     for o in OWNERS:
         invalidate_plan_cache(o)
@@ -320,3 +323,49 @@ def test_seller_goal_path_reads_without_accounts(pool):
         assert r["next_step"] == "shop" and r["activated"] is False
     finally:
         _run(pool.execute("DELETE FROM business_connections WHERE connection_id='conn_onb_e2e'"))
+
+
+def _bot(pool, owner=OWNER, bot_id=SELLER_BOT, active=True):
+    _run(pool.execute(
+        "INSERT INTO managed_bots(token, bot_id, username, is_active, added_by) "
+        "VALUES($1,$2,'seller_test_bot',$3,$4)",
+        f"{bot_id}:test{os.urandom(4).hex()}", bot_id, active, owner))
+
+
+def test_seller_gets_trial_for_first_bot_without_account(pool):
+    from services import onboarding
+    _run(onboarding.set_goal(pool, OWNER, "sell_bot"))
+    r = _checklist(pool)
+    assert _run(pool.fetchval(
+        "SELECT COUNT(*) FROM subscription_trials WHERE owner_id=$1", OWNER)) == 0
+
+    _bot(pool)
+    r = _checklist(pool)
+    plan = _step(r, "plan")
+    assert plan["done"] is True and "осталось 7 дн." in plan["title"]
+    ids = _run(pool.fetchval(
+        "SELECT account_tg_user_ids FROM subscription_trials WHERE owner_id=$1", OWNER))
+    assert SELLER_BOT in list(ids)
+    from bot.utils.subscription import require_plan
+    assert _run(require_plan(pool, OWNER, "paid")) is True
+
+
+def test_one_bot_opens_one_trial(pool):
+    from services import trial
+    _bot(pool, active=False)
+    assert _run(trial.maybe_grant(pool, OWNER, bot_id=SELLER_BOT)) is None   # бот выключен
+    _run(pool.execute("UPDATE managed_bots SET is_active=true WHERE bot_id=$1", SELLER_BOT))
+    assert _run(trial.maybe_grant(pool, OTHER, bot_id=SELLER_BOT)) is None   # чужой бот
+    assert _run(trial.maybe_grant(pool, OWNER, bot_id=SELLER_BOT)) is not None
+    # Бота удалили и подключили другим владельцем — второй триал он не даёт.
+    _run(pool.execute("DELETE FROM managed_bots WHERE bot_id=$1", SELLER_BOT))
+    _bot(pool, owner=OTHER)
+    assert _run(trial.is_eligible(pool, OTHER, bot_id=SELLER_BOT)) is False
+    assert _run(trial.maybe_grant(pool, OTHER, bot_id=SELLER_BOT)) is None
+
+
+def test_fresh_profile_gets_no_bot_trial(pool, monkeypatch):
+    from services import referral_guard, trial
+    _bot(pool)
+    monkeypatch.setattr(referral_guard, "bonus_allowed", lambda uid: False)
+    assert _run(trial.maybe_grant(pool, OWNER, bot_id=SELLER_BOT)) is None

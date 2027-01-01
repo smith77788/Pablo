@@ -425,6 +425,10 @@ def _sell_bot_checklist(plan_step: dict, *, bots, personas_bound, dialogs, order
     """
     bots, personas_bound = _n(bots), _n(personas_bound)
     dialogs, orders = _n(dialogs), _n(orders)
+    if not plan_step["done"] and plan_step["action"] is None:
+        # Триал ещё положен: продавцу его открывает бот, а не аккаунт.
+        plan_step = dict(plan_step, hint="Подключите бота — и ИИ-менеджер с «Входящими» "
+                                         "откроются бесплатно на пробный период.")
     has_result = orders > 0 or dialogs > 0 or activated_at is not None
     steps = [
         {"id": "bot", "title": "Подключить бота" if not bots else f"Ботов подключено: {bots}",
@@ -509,16 +513,36 @@ async def _plan_paid(pool, uid: int) -> bool:
         return True
 
 
+async def _first_bot(pool, uid: int) -> Optional[int]:
+    """Первый живой бот владельца (Telegram id) или None. Сбой — None:
+    триал — подарок, чеклист из-за него не падает."""
+    try:
+        v = await pool.fetchval(
+            "SELECT bot_id FROM managed_bots WHERE added_by=$1 AND is_active IS NOT FALSE "
+            "ORDER BY added_at, id LIMIT 1", uid)
+    except Exception:
+        log.warning("onboarding: first bot read failed uid=%s", uid, exc_info=True)
+        return None
+    return int(v) if v else None
+
+
 async def _plan_state(pool, uid: int, *, alive: bool) -> dict:
     """Тариф + пробный период. Новичку с живым аккаунтом триал выдаётся здесь:
-    чеклист — первое место, где он его видит (services/trial.py)."""
+    чеклист — первое место, где он его видит (services/trial.py).
+
+    Продавцу аккаунт не нужен: без живого аккаунта триал открывает первый
+    подключённый бот (один бот — один триал, см. trial.is_eligible)."""
     from services import trial as _trial
     paid = await _plan_paid(pool, uid)
     granted = None
     if not paid and alive:
         granted = await _trial.maybe_grant(pool, uid)
-        if granted:
-            paid = await _plan_paid(pool, uid)
+    elif not paid:
+        bot_id = await _first_bot(pool, uid)
+        if bot_id:
+            granted = await _trial.maybe_grant(pool, uid, bot_id=bot_id)
+    if granted:
+        paid = await _plan_paid(pool, uid)
     info = available = None
     try:
         info = await _trial.active_trial(pool, uid) if paid else None
