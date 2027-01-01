@@ -144,6 +144,9 @@ async def summarize(pool, owner_id: int, op_type: str, params: dict, *,
     if pressure:
         lines.append(pressure["line"])
     advice = _advice(readiness, forecast, int(total_items or 0), pressure)
+    other = await _other_pool(pool, owner_id, _account_ids(params or {}), pressure, readiness)
+    if other:
+        advice.append(other)
     lines.extend(advice)
     return {
         "preview": True,
@@ -414,6 +417,56 @@ _PRESSURE_WHY = {
     "proxy": "прокси часто не отвечают",
     "trust": "много аккаунтов с низким доверием",
 }
+
+
+async def _other_pool(pool, owner_id: int, acc_ids: list[int], pressure: dict | None,
+                      readiness: dict | None) -> str | None:
+    """Совет «взять другой пул аккаунтов» (ТЗ 27.05, раздел 11, Recommendations:
+    «use another account pool»).
+
+    Только когда есть повод: флот под высоким давлением или половина выбранных
+    аккаунтов не готова. Тогда ищем пул, в который выбранные аккаунты не входят,
+    с низким давлением (ниже «Умеренной») и с готовыми аккаунтами — тем же
+    расчётом по пулам, что в отчётах (infra_pressure.compute_pool_pressure).
+    Только чтение; нет повода, нет такого пула или сбой — совета нет.
+    """
+    if not acc_ids:
+        return None
+    acc = (readiness or {}).get("accounts") or {}
+    weak = acc.get("total") and acc.get("not_ready", 0) * 2 >= acc["total"]
+    hot = int((pressure or {}).get("score") or 0) >= _PRESSURE_ADVICE_FROM
+    if not (weak or hot):
+        return None
+    try:
+        import asyncio
+
+        from services import infra_pressure
+        pools = await asyncio.wait_for(infra_pressure.compute_pool_pressure(pool, owner_id), 2.0)
+        rows = await pool.fetch(
+            "SELECT DISTINCT COALESCE(pool, 'default') AS p FROM tg_accounts "
+            "WHERE owner_id=$1 AND id = ANY($2::bigint[])", owner_id, acc_ids)
+        mine = {r["p"] for r in rows}
+    except Exception:
+        log.debug("op_preview: pool advice unavailable", exc_info=True)
+        return None
+    need = min(len(acc_ids), 3)
+    best = None
+    for name, d in (pools or {}).items():
+        if name in mine or not isinstance(d, dict):
+            continue
+        free = int(d.get("accounts") or 0) - int(d.get("cooling") or 0) - int(d.get("restricted") or 0)
+        score = int(d.get("score") or 0)
+        if score >= _PRESSURE_LINE_FROM or free < need:
+            continue
+        key = (score, -free)
+        if best is None or key < best[0]:
+            best = (key, name, score, free)
+    if not best:
+        return None
+    _, name, score, free = best
+    where = "у аккаунтов без пула" if name == "default" else f"в пуле «{str(name)[:40]}»"
+    return (f"Совет: {where} давление низкое ({score} из 100) и готовы {free} "
+            "аккаунтов — можно взять их вместо выбранных.")
 
 
 async def _pressure(pool, owner_id: int) -> dict | None:
