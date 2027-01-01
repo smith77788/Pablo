@@ -15,7 +15,7 @@ services/sub_pay_methods.py, курс звёзд — настройка опла
 обещала не то, что продаётся).
 
 Страница статическая: без скриптов, форм и данных пользователя. Кнопки ведут
-в бота со стартовой меткой `src-pricing`, чтобы учёт источников видел, что
+в бота со стартовой меткой `src-igcpricing`, чтобы учёт источников видел, что
 человек пришёл с этой страницы.
 """
 from __future__ import annotations
@@ -25,7 +25,7 @@ import logging
 
 log = logging.getLogger(__name__)
 
-START_PARAM = "src-pricing"
+START_PARAM = "src-igcpricing"  # кампания «pricing» в учёте источников (platform_acquisition)
 
 # Что продукт делает для продавца — теми же словами, что и выбор цели в
 # онбординге (services/onboarding.GOALS), чтобы страница не обещала больше.

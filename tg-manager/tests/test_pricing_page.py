@@ -13,13 +13,13 @@ def test_prices_and_trial_come_from_their_sources(monkeypatch):
     page = pricing_page.render(f)
     assert "31 $" in page
     assert "Попробовать 7 дней бесплатно" in page
-    assert "start=src-pricing" in page
+    assert "start=src-igcpricing" in page
 
 
 def test_stars_price_shown_only_when_stars_are_sold(monkeypatch):
     f = {"plans": [{"key": "pro", "name": "Про", "emoji": "💎", "usd": 29, "stars": 3190,
                     "cap": "до 50 аккаунтов"}], "trial_days": 7, "discounts": {},
-         "free": {}, "pay": "", "bot_url": "https://t.me/x?start=src-pricing"}
+         "free": {}, "pay": "", "bot_url": "https://t.me/x?start=src-igcpricing"}
     assert "3 190 ⭐" in pricing_page.render(f)
     f["plans"][0]["stars"] = 0
     assert "⭐" not in pricing_page.render(f)
