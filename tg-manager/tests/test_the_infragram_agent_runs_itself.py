@@ -168,3 +168,23 @@ def test_pay_buttons_become_link_rows():
 def test_the_tick_does_nothing_when_off(monkeypatch):
     monkeypatch.setenv("PLATFORM_AGENT", "off")
     assert asyncio.run(pa.tick(object(), object())) == {}
+
+
+# ── путь по продукту и самый слабый шаг ──────────────────────────────────────
+
+def test_weakest_step_is_named_only_with_enough_people():
+    life = {"new_users": 40, "trials": 20, "activated": 4, "trials_ended": 3, "trials_paid": 0,
+            "subs_ended": 0, "subs_renewed": 0}
+    label, tip, rate = pa.weakest_step(life)
+    # trial→paid 0/3 — людей мало, вывод по нему не делаем; слабее всех activated 4/20.
+    assert label == "пробный период → первый результат" and rate == 0.2
+    assert pa.weakest_step({"new_users": 3, "trials": 0}) is None
+
+
+def test_advice_leads_with_the_weakest_step_of_the_week():
+    data = {"lifecycle": {"new_users": 50, "trials": 5, "activated": 4},
+            "funnel": {"rows": []}}
+    text = pa.advice(data)
+    assert text.startswith("Самый слабый шаг недели — «пришли → взяли пробный период» (10%)")
+    lines = "\n".join(pa.render_lifecycle(data["lifecycle"]))
+    assert "пришли → взяли пробный период: 50 → 5 (10%)" in lines

@@ -446,14 +446,66 @@ def render_report(data: dict) -> str:
     lines.append("")
     lines.append(f"📰 Постов в канал: {posts.get('count', 0)}"
                  + (f", просмотров у вчерашних: {posts['views']}" if posts.get("views") else ""))
+    lines += render_lifecycle(data.get("lifecycle") or {})
     if data.get("advice"):
         lines.append("")
         lines.append("💡 " + html.escape(data["advice"]))
     return "\n".join(lines)
 
 
+# Шаги пути человека по продукту за неделю: (ключ, подпись, откуда, куда, совет).
+LIFECYCLE_STEPS = (
+    ("trial", "пришли → взяли пробный период", "new_users", "trials",
+     "Мало кто доходит до пробного периода: стоит сократить путь до подключения первого "
+     "бота или канала и сказать о 7 бесплатных днях в первом сообщении бота."),
+    ("activated", "пробный период → первый результат", "trials", "activated",
+     "Люди берут пробный период, но не получают первого результата: стоит помочь с первым "
+     "шагом (напоминания на 2-й и 5-й день уже идут) и проверить, где они застревают."),
+    ("paid", "пробный период закончился → оплатили", "trials_ended", "trials_paid",
+     "Пробный период заканчивается без оплаты: стоит предложить оплату за несколько месяцев "
+     "со скидкой и кнопку оплаты в последний день пробного периода."),
+    ("renewed", "подписка закончилась → продлили", "subs_ended", "subs_renewed",
+     "Подписку не продлевают: стоит напомнить заранее и предложить автопродление звёздами."),
+)
+LIFECYCLE_MIN_BASE = 5               # меньше людей на входе — вывод не делаем
+
+
+def weakest_step(life: dict) -> tuple[str, str, float] | None:
+    """Самый слабый шаг пути за неделю: (подпись, совет, доля). ЧИСТАЯ.
+
+    Берём только шаги, где на входе не меньше LIFECYCLE_MIN_BASE человек:
+    доля из двух человек ничего не говорит."""
+    best = None
+    for _key, label, src, dst, tip in LIFECYCLE_STEPS:
+        base = int(life.get(src) or 0)
+        if base < LIFECYCLE_MIN_BASE:
+            continue
+        rate = min(1.0, int(life.get(dst) or 0) / base)
+        if best is None or rate < best[2]:
+            best = (label, tip, rate)
+    return best
+
+
+def render_lifecycle(life: dict) -> list[str]:
+    """Строки отчёта о пути по продукту за неделю. ЧИСТАЯ."""
+    if not life:
+        return []
+    out = ["", "<b>Путь по продукту за 7 дней</b>"]
+    for _key, label, src, dst, _tip in LIFECYCLE_STEPS:
+        base, got = int(life.get(src) or 0), int(life.get(dst) or 0)
+        share = f" ({round(100 * got / base)}%)" if base else ""
+        out.append(f"• {html.escape(label)}: {base} → {got}{share}")
+    if life.get("renewals") or life.get("first_payments"):
+        out.append(f"• оплат: первых {int(life.get('first_payments') or 0)}, "
+                   f"продлений {int(life.get('renewals') or 0)}")
+    return out
+
+
 def advice(data: dict) -> str:
-    """Один совет на сегодня по цифрам вчера. ЧИСТАЯ."""
+    """Один совет на сегодня: самый слабый шаг недели, иначе — по вчерашним цифрам. ЧИСТАЯ."""
+    weak = weakest_step(data.get("lifecycle") or {})
+    if weak and weak[2] < 0.5:
+        return f"Самый слабый шаг недели — «{weak[0]}» ({round(weak[2] * 100)}%). {weak[1]}"
     f = data.get("funnel") or {}
     rows = f.get("rows") or []
     started = sum(r["started"] for r in rows)
@@ -499,8 +551,46 @@ async def collect_report(pool, now: datetime) -> dict:
             "SELECT count(*) AS count, COALESCE(sum(views), 0) AS views FROM va_channel_posts "
             "WHERE owner_id=$1 AND published_at >= $2 AND published_at < $3", owner, start, end)
         data["posts"] = dict(row) if row else {}
+    data["lifecycle"] = await lifecycle(pool, end - timedelta(days=7), end)
     data["advice"] = advice(data)
     return data
+
+
+_LIFECYCLE_SQL = """
+SELECT
+  (SELECT count(*) FROM platform_users WHERE first_seen >= $1 AND first_seen < $2) AS new_users,
+  (SELECT count(*) FROM subscription_trials WHERE granted_at >= $1 AND granted_at < $2) AS trials,
+  (SELECT count(*) FROM subscription_trials t JOIN onboarding_progress o ON o.owner_id = t.owner_id
+    WHERE t.granted_at >= $1 AND t.granted_at < $2 AND o.activated_at >= t.granted_at) AS activated,
+  (SELECT count(*) FROM subscription_trials WHERE expires_at >= $1 AND expires_at < $2) AS trials_ended,
+  (SELECT count(*) FROM subscription_trials t WHERE t.expires_at >= $1 AND t.expires_at < $2
+     AND EXISTS (SELECT 1 FROM payments p WHERE p.user_id = t.owner_id AND p.status = 'confirmed'
+                  AND p.confirmed_at >= t.granted_at)) AS trials_paid,
+  (SELECT count(*) FROM payments p WHERE p.status = 'confirmed' AND p.confirmed_at >= $1
+     AND p.confirmed_at < $2 AND NOT EXISTS (SELECT 1 FROM payments q WHERE q.user_id = p.user_id
+       AND q.status = 'confirmed' AND q.confirmed_at < p.confirmed_at)) AS first_payments,
+  (SELECT count(*) FROM payments p WHERE p.status = 'confirmed' AND p.confirmed_at >= $1
+     AND p.confirmed_at < $2 AND EXISTS (SELECT 1 FROM payments q WHERE q.user_id = p.user_id
+       AND q.status = 'confirmed' AND q.confirmed_at < p.confirmed_at)) AS renewals,
+  (SELECT count(*) FROM subscriptions s WHERE s.expires_at >= $1 AND s.expires_at < $2
+     AND EXISTS (SELECT 1 FROM payments p WHERE p.user_id = s.user_id AND p.status = 'confirmed'))
+    AS subs_ended_unrenewed,
+  (SELECT count(DISTINCT p.user_id) FROM payments p WHERE p.status = 'confirmed'
+     AND p.confirmed_at >= $1 AND p.confirmed_at < $2 AND EXISTS (SELECT 1 FROM payments q
+       WHERE q.user_id = p.user_id AND q.status = 'confirmed' AND q.confirmed_at < p.confirmed_at))
+    AS subs_renewed
+"""
+
+
+async def lifecycle(pool, start: datetime, end: datetime) -> dict:
+    """Путь по продукту за [start, end): пришли, пробный период, результат, оплата, продление.
+
+    «Закончились» подписки — те, что истекли в окне и не продлены (у продлённых
+    срок уже сдвинулся вперёд), поэтому вход шага продления — они плюс продлившие."""
+    row = await pool.fetchrow(_LIFECYCLE_SQL, start, end)
+    life = dict(row) if row else {}
+    life["subs_ended"] = int(life.get("subs_ended_unrenewed") or 0) + int(life.get("subs_renewed") or 0)
+    return life
 
 
 async def maybe_report(pool, bot, now: datetime | None = None) -> bool:
