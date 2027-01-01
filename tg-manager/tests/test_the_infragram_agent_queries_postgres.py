@@ -1,0 +1,82 @@
+"""Запросы агента Infragram на НАСТОЯЩЕМ Postgres: дожим, отчёт, сторож.
+
+Заглушка пула не покажет ни опечатку в колонке, ни ошибку связывания времени.
+Здесь: диалог магазина в главном боте, замолчавший сутки назад, получает первое
+сообщение дожима ровно один раз; отчёт и сторож собираются без ошибок.
+
+КАК ЗАПУСТИТЬ — см. докстринг tests/test_invite_e2e_postgres.py (нужен
+INFRAGRAM_TEST_DSN).
+"""
+from __future__ import annotations
+
+import asyncio
+import os
+from datetime import datetime, timezone
+
+import pytest
+
+DSN = os.getenv("INFRAGRAM_TEST_DSN", "")
+pytestmark = pytest.mark.skipif(
+    not DSN, reason="нужен живой Postgres: задайте INFRAGRAM_TEST_DSN"
+)
+
+_OWNER = 999_792_001
+_CLIENT = 999_792_002
+
+
+class _Bot:
+    def __init__(self):
+        self.sent = []
+
+    async def send_message(self, chat_id, text, **kw):
+        self.sent.append((chat_id, text, kw))
+
+
+def test_followup_report_and_watchdog_on_real_schema(monkeypatch):
+    import asyncpg
+
+    from services import platform_agent as pa
+    monkeypatch.setenv("PLATFORM_AGENT", "on")
+    monkeypatch.setenv("ADMIN_IDS", str(_OWNER))
+    monkeypatch.setenv("BOT_USERNAME", "MainBot")
+    # Полдень по Киеву сегодня: окно дожима открыто.
+    now = datetime.now(timezone.utc).replace(hour=10, minute=0, second=0, microsecond=0)
+
+    async def _go():
+        pool = await asyncpg.create_pool(DSN, min_size=1, max_size=3)
+        bot = _Bot()
+        try:
+            await pool.execute("DELETE FROM bot_sales_dialogs WHERE owner_id=$1", _OWNER)
+            await pool.execute("DELETE FROM bot_sales_personas WHERE owner_id=$1", _OWNER)
+            await pool.execute("DELETE FROM platform_settings WHERE key = ANY($1)",
+                               [pa.PERSONA_SETTING, pa.SHOP_SETTING])
+            boot = await pa.bootstrap(pool)
+            assert boot["persona"] and boot["shop"]
+            again = await pa.bootstrap(pool)          # повтор ничего не плодит
+            assert again["persona"] == boot["persona"]
+            n = await pool.fetchval("SELECT count(*) FROM bot_sales_products WHERE persona_id=$1",
+                                    boot["persona"])
+            assert n == 3
+            shop = await pa.main_shop(pool)
+            await pool.execute(
+                "INSERT INTO bot_sales_dialogs(bot_id, customer_chat_id, owner_id, persona_id, "
+                "msg_count, last_at) VALUES($1,$2,$3,$4,3, now() - interval '50 hours')",
+                shop["bot_id"], _CLIENT, _OWNER, boot["persona"])
+            first = await pa.followup_sweep(pool, bot, now=now)
+            second = await pa.followup_sweep(pool, bot, now=now)
+            report = await pa.collect_report(pool, datetime.now(timezone.utc))
+            alerts = await pa.watchdog(pool, bot)
+        finally:
+            await pool.execute("DELETE FROM bot_sales_dialogs WHERE owner_id=$1", _OWNER)
+            await pool.execute("DELETE FROM bot_sales_personas WHERE owner_id=$1", _OWNER)
+            await pool.execute("DELETE FROM platform_settings WHERE key = ANY($1)",
+                               [pa.PERSONA_SETTING, pa.SHOP_SETTING])
+            await pool.close()
+        return first, second, report, alerts, bot
+
+    first, second, report, alerts, bot = asyncio.run(_go())
+    assert first == 1 and second == 0           # один раз, не два
+    chat_id, text, kw = bot.sent[0]
+    assert chat_id == _CLIENT and "стоп" in text and kw.get("reply_markup") is not None
+    assert "funnel" in report and "posts" in report
+    assert isinstance(alerts, int)

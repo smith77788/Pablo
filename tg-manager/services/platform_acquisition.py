@@ -87,6 +87,8 @@ def campaign_source(code: str) -> str:
 def source_kind(source: str | None) -> str:
     """Подпись источника для отчёта. ЧИСТАЯ."""
     s = source or ""
+    if s == "cchannel":
+        return "канал"
     return {"p": "пост", "d": "менеджер продаж", "c": "кампания"}.get(s[:1], "без метки")
 
 
