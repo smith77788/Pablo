@@ -4,8 +4,8 @@
  "checked_on": "2027-01-01",
  "untraced_sections": {},
  "floor": {
-  "done": 22,
-  "partial": 17
+  "done": 23,
+  "partial": 18
  },
  "items": [
   {
@@ -216,9 +216,19 @@
   {
    "section": "Infrastructure pressure & health",
    "requirement": "infrastructure fragmentation",
-   "status": "missing",
+   "status": "done",
    "ru": "Раздробленность инфраструктуры",
-   "note": "Не ищется."
+   "note": "«Требует внимания» называет ресурсы вне экосистем и каналы, чей аккаунт-админ живёт в другой экосистеме.",
+   "anchors": [
+    {
+     "file": "services/ecosystem_brain.py",
+     "has": "async def fragmentation(pool: asyncpg.Pool, owner_id: int) -> dict[str, int]:"
+    },
+    {
+     "file": "services/mini_app_dashboard.py",
+     "has": "f\"Инфраструктура раздроблена: {loose + split}\""
+    }
+   ]
   },
   {
    "section": "Infrastructure pressure & health",
@@ -514,8 +524,19 @@
   {
    "section": "Infrastructure awareness",
    "requirement": "where fragmentation exists",
-   "status": "missing",
-   "ru": "Где раздробленность"
+   "status": "partial",
+   "ru": "Где раздробленность",
+   "anchors": [
+    {
+     "file": "services/ecosystem_brain.py",
+     "has": "async def fragmentation(pool: asyncpg.Pool, owner_id: int) -> dict[str, int]:"
+    },
+    {
+     "file": "services/mini_app_dashboard.py",
+     "has": "f\"Инфраструктура раздроблена: {loose + split}\""
+    }
+   ],
+   "note": "Карточка называет, сколько и каких ресурсов вне экосистем и сколько связей разорвано; списка «какие именно» нет."
   },
   {
    "section": "Infrastructure awareness",

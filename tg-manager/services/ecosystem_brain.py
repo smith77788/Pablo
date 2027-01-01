@@ -1460,6 +1460,58 @@ async def clone_ecosystem(
 # ── Sync scores ───────────────────────────────────────────────────────────────
 
 
+# ── Раздробленность инфраструктуры (ТЗ 27.05, раздел 11) ─────────────────────
+
+_FRAG_SQL = """
+WITH eco AS (
+    SELECT id FROM ecosystems WHERE owner_id=$1 AND COALESCE(status, 'active') <> 'archived'
+), mem AS (
+    SELECT em.ecosystem_id, em.object_type, em.object_id
+    FROM ecosystem_members em JOIN eco ON eco.id = em.ecosystem_id
+    WHERE em.owner_id=$1
+)
+SELECT
+    (SELECT COUNT(*) FROM eco) AS ecosystems,
+    (SELECT COUNT(DISTINCT mc.channel_id) FROM managed_channels mc
+      WHERE mc.owner_id=$1 AND NOT EXISTS (
+        SELECT 1 FROM mem WHERE mem.object_type IN ('channel', 'group')
+          AND mem.object_id = mc.channel_id)) AS loose_channels,
+    (SELECT COUNT(*) FROM managed_bots mb
+      WHERE mb.added_by=$1 AND mb.is_active AND NOT EXISTS (
+        SELECT 1 FROM mem WHERE mem.object_type = 'bot' AND mem.object_id = mb.bot_id)) AS loose_bots,
+    (SELECT COUNT(*) FROM tg_accounts a
+      WHERE a.owner_id=$1 AND a.is_active AND NOT EXISTS (
+        SELECT 1 FROM mem WHERE mem.object_type = 'account' AND mem.object_id = a.id)) AS loose_accounts,
+    (SELECT COUNT(DISTINCT mc.channel_id) FROM managed_channels mc
+       JOIN mem ch ON ch.object_type IN ('channel', 'group') AND ch.object_id = mc.channel_id
+       JOIN mem ac ON ac.object_type = 'account' AND ac.object_id = mc.acc_id
+      WHERE mc.owner_id=$1 AND ac.ecosystem_id <> ch.ecosystem_id
+        AND NOT EXISTS (SELECT 1 FROM mem same WHERE same.object_type = 'account'
+                          AND same.object_id = mc.acc_id
+                          AND same.ecosystem_id = ch.ecosystem_id)) AS split_channels
+"""
+
+
+async def fragmentation(pool: asyncpg.Pool, owner_id: int) -> dict[str, int]:
+    """Где инфраструктура владельца раздроблена (ТЗ 27.05, раздел 11:
+    «infrastructure fragmentation», «where fragmentation exists»).
+
+    Два факта, оба только чтением:
+      * ресурсы вне экосистем — каналы и группы, боты и живые аккаунты, которые
+        не входят ни в одну экосистему владельца. Массовое действие «по
+        экосистеме» их не возьмёт, а здоровье и давление экосистем их не видят;
+      * разорванные связи — канал в одной экосистеме, а его аккаунт-админ
+        только в другой: тронь одну экосистему, и просядет вторая.
+    Пока экосистем нет, раздробленности нет (нечего дробить): вернётся нули.
+    """
+    row = await pool.fetchrow(_FRAG_SQL, owner_id)
+    out = {k: int((row or {}).get(k) or 0) for k in
+           ("ecosystems", "loose_channels", "loose_bots", "loose_accounts", "split_channels")}
+    if not out["ecosystems"]:
+        return {k: 0 for k in out}
+    return out
+
+
 async def sync_ecosystem_scores(
     pool: asyncpg.Pool,
     ecosystem_id: int,
