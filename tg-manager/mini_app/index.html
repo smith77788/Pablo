@@ -11204,7 +11204,7 @@ async function _apiRaw(path, opts={}) {
   // FormData (загрузка файла) — НЕ ставим Content-Type: браузер сам выставит
   // multipart с boundary. JSON — как раньше.
   const _isForm = (typeof FormData !== 'undefined' && opts.body instanceof FormData);
-  const {editorScope,editorActive,noAuthReplay,..._req}=opts;
+  const {editorScope,editorActive,noAuthReplay,noReplay,..._req}=opts;
   const _inactive=()=>TK===false || editorScope && editorScope!==_editorAuth() || editorActive && !editorActive();
   const _checkScope=()=>{ if (_inactive()) throw new Error('Сеанс или форма изменились'); };
   const _hdr = () => {
@@ -11241,7 +11241,7 @@ async function _apiRaw(path, opts={}) {
   }
   if (r.status === 401) {
     _checkScope();
-    if (noAuthReplay) {
+    if (noAuthReplay || noReplay) {
       const error = new Error('Вход истёк. Обновите экран и проверьте результат действия.');
       error.status=401;
       throw error;
@@ -11269,7 +11269,7 @@ async function _apiRaw(path, opts={}) {
   // отбивает 403 с need_pin. Как и авто-релог на 401, спрашиваем код здесь —
   // один раз — и повторяем запрос, чтобы каждая опасная ручка получила это
   // даром, без правки своих вызовов. Отмена ввода = обычный отказ.
-  if (r.status === 403 && !_isForm && !opts._pinTried) {
+  if (!noReplay && r.status === 403 && !_isForm && !opts._pinTried) {
     let _pj = null;
     try { _pj = await r.clone().json(); } catch(_) {}
     if (_pj && _pj.need_pin) {
@@ -11287,7 +11287,7 @@ async function _apiRaw(path, opts={}) {
   // Сервер перезапускается после деплоя: пока идёт старт, порт держит
   // временный сервер. Запрос до приложения не дошёл и ничего не изменил, так
   // что его безопасно повторить — ждём старта молча, а не показываем ошибку.
-  for (let _i = 0; _i < BOOT_RETRY_MAX && await _serverBooting(r); _i++) {
+  for (let _i = 0; !noReplay && _i < BOOT_RETRY_MAX && await _serverBooting(r); _i++) {
     await new Promise(res => setTimeout(res, BOOT_RETRY_MS));
     try {
       r = await _send();
@@ -11317,6 +11317,7 @@ async function _apiRaw(path, opts={}) {
     if (r.status === 500) msg = 'Внутренняя ошибка сервиса — попробуйте позже';
     const error = new Error(msg);
     error.status = r.status;
+    if (noReplay && typeof _j?.code === 'string') error.code = _j.code;
     throw error;
   }
   if (r.headers?.get?.('X-Infragram-Degraded')) window.degradedNote?.();
@@ -16060,49 +16061,6 @@ async function loadVaultOwners() {
   }
 }
 
-async function openVault(refreshOnly, folder) {
-  if (!refreshOnly) push('s-vault');
-  VAULT_FOLDER = folder || 'all';
-  document.getElementById('vaultConnect').style.display = 'none';
-  const s = document.getElementById('vaultSearch'); if (s) s.value = '';
-  txt('vaultList','<div class="spin-wrap"><div class="spin"></div></div>');
-  const analytics = document.getElementById('vaultAnalytics');
-  const view = {owner:VAULT_OWNER_ID, scope:_editorAuth(), ready:false};
-  analytics._vaultView = view;
-  analytics.innerHTML = '';
-  const current = () => vaultAnalyticsCurrent(analytics, view);
-  try {
-    const st = await api(vaultPath('/api/miniapp/vault/status'), {editorScope:view.scope,editorActive:current});
-    if (!current()) return;
-    VAULT_VIEWER_ID = Number(st.viewer_id || 0) || null;
-    VAULT_OWNER_ID = Number(st.owner_id || st.viewer_id || 0) || null;
-    view.ready = Number.isSafeInteger(VAULT_OWNER_ID) && VAULT_OWNER_ID > 0 &&
-      VAULT_OWNER_ID === (view.owner || VAULT_VIEWER_ID);
-    view.owner = VAULT_OWNER_ID;
-    VAULT_READ_ONLY = !!st.read_only;
-    VAULT_CAN_REPLY = !!st.can_reply;
-    const settingsBtn = document.getElementById('vaultSettingsBtn');
-    if (settingsBtn) settingsBtn.style.display = VAULT_READ_ONLY ? 'none' : '';
-    const mode = document.getElementById('vaultOwnerMode');
-    if (mode) mode.textContent = VAULT_READ_ONLY
-      ? 'Режим администратора: только просмотр, без ответов и изменения настроек.'
-      : 'Просматривается ваше хранилище.';
-    if (st.is_admin) loadVaultOwners();
-    else { const bar = document.getElementById('vaultOwnerBar'); if (bar) bar.style.display = 'none'; }
-    const diag = st.diagnostics || {};
-    // Диагностика «зависания»: если давно нет свежих сообщений или подключение
-    // отвалилось — показываем понятный баннер с причиной и как переподключить.
-    if (!st.connected || diag.health === 'disabled' || diag.health === 'never') {
-      renderVaultConnect(st.bot_username, diag);
-    } else if (diag.health === 'stale') {
-      renderVaultStale(st.bot_username, diag);
-    }
-    await reloadVaultDialogs();
-  } catch(e) { if (current()) txt('vaultList', errHtml(errRu(e),'openVault()')); }
-  if (current() && view.ready) loadVaultAnalytics();
-}
-
-
 // Аналитика диалогов Хранилища — вспомогательная, fail-open (не мешает списку).
 async function loadVaultAnalytics() {
   const el = document.getElementById('vaultAnalytics'), view = el?._vaultView;
@@ -20141,6 +20099,7 @@ function renderAudHeatmap(heatmap) {
 <script src="screens/crm_inbox.js"></script>
 <script src="screens/live_dictation.js"></script>
 <script src="screens/mimvox.js"></script>
+<script src="screens/vault_state.js"></script>
 <script src="screens/vault_dialogs.js"></script>
 <script src="screens/resource_feed.js"></script>
 <script src="screens/ton_wallet.js"></script>

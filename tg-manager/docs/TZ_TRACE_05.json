@@ -6,7 +6,7 @@
   "Wave concept": "Названия видов волн, а не умения действия; их трасса — отдельная работа."
  },
  "floor": {
-  "done": 15,
+  "done": 29,
   "partial": 9
  },
  "items": [
@@ -39,12 +39,18 @@
   {
    "section": "Mass Action Engine",
    "requirement": "all objects in ecosystem",
-   "status": "missing",
+   "status": "done",
    "ru": "Все объекты экосистемы",
-   "note": "Массовые запуски берут списки id; выбора «вся экосистема» в проде нет.",
-   "open_pr": [
-    1321,
-    1356
+   "note": "Выбор «вся экосистема» над списками аккаунтов и каналов уходит в запуск выбором, а не списком id.",
+   "anchors": [
+    {
+     "file": "mini_app/screens/account_picker.js",
+     "has": "return {kind: 'account', slice: {filter: 'active'}, ecosystem: +eco};"
+    },
+    {
+     "file": "services/target_sets.py",
+     "has": "\"ecosystem\": 12}"
+    }
    ]
   },
   {
@@ -58,10 +64,7 @@
      "has": "tag: str = \"\""
     }
    ],
-   "note": "Срез по тегу есть в списке аккаунтов; запуск берёт отмеченные id, а не сам срез.",
-   "open_pr": [
-    1321
-   ]
+   "note": "Сервер принимает срез по тегу (target_sets), но экран отправляет в запуск только «вся экосистема» и отмеченные id."
   },
   {
    "section": "Mass Action Engine",
@@ -74,10 +77,7 @@
      "has": "geo: str = \"\""
     }
    ],
-   "note": "Срез по стране есть в списке аккаунтов; в запуск уходит список id.",
-   "open_pr": [
-    1321
-   ]
+   "note": "Сервер принимает срез по стране (target_sets), но экран отправляет в запуск только «вся экосистема» и отмеченные id."
   },
   {
    "section": "Mass Action Engine",
@@ -97,10 +97,7 @@
      "has": "stage: str"
     }
    ],
-   "note": "Срезы по статусу и здоровью есть в списке аккаунтов; в запуск уходит список id.",
-   "open_pr": [
-    1321
-   ]
+   "note": "Сервер принимает срез по статусу (target_sets), экран отправляет только «живые аккаунты экосистемы» и отмеченные id."
   },
   {
    "section": "Mass Action Engine",
@@ -120,10 +117,7 @@
      "has": "q: str"
     }
    ],
-   "note": "Поиск есть в списке аккаунтов; в запуск уходит список id.",
-   "open_pr": [
-    1321
-   ]
+   "note": "Сервер принимает срез по поиску (target_sets), но экран отправляет в запуск только «вся экосистема» и отмеченные id."
   },
   {
    "section": "Every wave must support",
@@ -152,11 +146,14 @@
   {
    "section": "Every wave must support",
    "requirement": "estimated duration",
-   "status": "missing",
+   "status": "done",
    "ru": "Оценка длительности",
-   "note": "Прогноз есть в intelligence_engine, в подтверждение не доходит.",
-   "open_pr": [
-    1323
+   "note": "Предпросмотр запуска говорит, сколько займёт операция, по прошлым прогонам.",
+   "anchors": [
+    {
+     "file": "services/op_preview.py",
+     "has": "lines = [f\"Займёт: около {when} ({basis})\"]"
+    }
    ]
   },
   {
@@ -191,34 +188,40 @@
   {
    "section": "Every wave must support",
    "requirement": "skipped items",
-   "status": "partial",
+   "status": "done",
    "ru": "Пропуски",
    "anchors": [
     {
-     "file": "services/operation_report_pdf.py",
-     "has": "def "
+     "file": "services/op_preview.py",
+     "has": "f\"Не готовы сейчас: {n} из {len(acc_ids)} аккаунтов ({_reasons_ru(counts)})\")"
     }
    ],
-   "note": "Пропуски с причинами есть в отчёте после запуска; до запуска не видны.",
-   "open_pr": [
-    1370
-   ]
+   "note": "До запуска видно, какие аккаунты и каналы не готовы и почему."
   },
   {
    "section": "Every wave must support",
    "requirement": "conflicts",
-   "status": "missing",
+   "status": "done",
    "ru": "Конфликты",
-   "note": "Конфликты целей до запуска не ищутся."
+   "note": "До запуска предпросмотр называет идущие операции, которые держат те же аккаунты или каналы, и сколько целей общих.",
+   "anchors": [
+    {
+     "file": "services/op_preview.py",
+     "has": "conflicts = await _conflicts(pool, owner_id, params or {})"
+    }
+   ]
   },
   {
    "section": "Every wave must support",
    "requirement": "permission problems",
-   "status": "missing",
+   "status": "done",
    "ru": "Проблемы с правами",
-   "note": "До запуска не видно, у каких целей нет прав или не готов аккаунт.",
-   "open_pr": [
-    1370
+   "note": "До запуска видно, у скольких каналов аккаунт-админ не готов или канал пропал.",
+   "anchors": [
+    {
+     "file": "services/op_preview.py",
+     "has": "f\"Не готовы сейчас: {n} из {len(ch_ids)} каналов ({_reasons_ru(counts)})\")"
+    }
    ]
   },
   {
@@ -288,21 +291,27 @@
   {
    "section": "Every wave must support",
    "requirement": "duplicate to another ecosystem",
-   "status": "missing",
+   "status": "done",
    "ru": "Повтор на другой экосистеме",
-   "note": "Копия операции идёт по тем же целям.",
-   "open_pr": [
-    1324
+   "note": "Копия операции может пойти на другую экосистему с подсчётом целей.",
+   "anchors": [
+    {
+     "file": "mini_app/screens/app_settings.js",
+     "has": "async function opCloneEcoCount() {"
+    }
    ]
   },
   {
    "section": "Every wave must support",
    "requirement": "save as template",
-   "status": "missing",
+   "status": "done",
    "ru": "Сохранить как шаблон",
-   "note": "Шаблона из карточки операции нет.",
-   "open_pr": [
-    1332
+   "note": "Из карточки операции её можно сохранить шаблоном и запустить из шаблона.",
+   "anchors": [
+    {
+     "file": "mini_app/screens/app_settings.js",
+     "has": "async function opSaveTemplate(opId) {"
+    }
    ]
   },
   {
@@ -373,35 +382,53 @@
   {
    "section": "Operation simulation",
    "requirement": "estimated duration",
-   "status": "missing",
+   "status": "done",
    "ru": "Длительность",
-   "open_pr": [
-    1323
+   "note": "Предпросмотр запуска говорит, сколько займёт операция, по прошлым прогонам.",
+   "anchors": [
+    {
+     "file": "services/op_preview.py",
+     "has": "lines = [f\"Займёт: около {when} ({basis})\"]"
+    }
    ]
   },
   {
    "section": "Operation simulation",
    "requirement": "possible conflicts",
-   "status": "missing",
-   "ru": "Возможные конфликты"
+   "status": "done",
+   "ru": "Возможные конфликты",
+   "anchors": [
+    {
+     "file": "services/op_preview.py",
+     "has": "conflicts = await _conflicts(pool, owner_id, params or {})"
+    }
+   ],
+   "note": "До запуска предпросмотр называет идущие операции, которые держат те же аккаунты или каналы, и сколько целей общих."
   },
   {
    "section": "Operation simulation",
    "requirement": "missing permissions",
-   "status": "missing",
+   "status": "done",
    "ru": "Нехватка прав",
-   "open_pr": [
-    1370
+   "note": "До запуска видно, у скольких каналов аккаунт-админ не готов.",
+   "anchors": [
+    {
+     "file": "services/op_preview.py",
+     "has": "f\"Не готовы сейчас: {n} из {len(ch_ids)} каналов ({_reasons_ru(counts)})\")"
+    }
    ]
   },
   {
    "section": "Operation simulation",
    "requirement": "skipped items",
-   "status": "missing",
+   "status": "done",
    "ru": "Что будет пропущено",
-   "note": "Пропуски видны только в отчёте после запуска.",
-   "open_pr": [
-    1370
+   "note": "До запуска видно, какие аккаунты и каналы не готовы и почему.",
+   "anchors": [
+    {
+     "file": "services/op_preview.py",
+     "has": "f\"Не готовы сейчас: {n} из {len(acc_ids)} аккаунтов ({_reasons_ru(counts)})\")"
+    }
    ]
   },
   {
@@ -420,9 +447,15 @@
   {
    "section": "Operation simulation",
    "requirement": "recommendations",
-   "status": "missing",
+   "status": "partial",
    "ru": "Рекомендации",
-   "note": "Советов перед запуском нет."
+   "note": "Совет перед запуском есть только при пересечении целей с идущими операциями.",
+   "anchors": [
+    {
+     "file": "services/op_preview.py",
+     "has": "conflicts = await _conflicts(pool, owner_id, params or {})"
+    }
+   ]
   },
   {
    "section": "Replay",
@@ -470,10 +503,14 @@
   {
    "section": "Replay",
    "requirement": "apply to another ecosystem",
-   "status": "missing",
+   "status": "done",
    "ru": "На другую экосистему",
-   "open_pr": [
-    1324
+   "note": "Копия операции может пойти на другую экосистему.",
+   "anchors": [
+    {
+     "file": "mini_app/screens/app_settings.js",
+     "has": "async function opCloneEcoCount() {"
+    }
    ]
   },
   {
@@ -486,10 +523,14 @@
   {
    "section": "Replay",
    "requirement": "save as template",
-   "status": "missing",
+   "status": "done",
    "ru": "Сохранить как шаблон",
-   "open_pr": [
-    1332
+   "note": "Из карточки операции её можно сохранить шаблоном и запустить из шаблона.",
+   "anchors": [
+    {
+     "file": "mini_app/screens/app_settings.js",
+     "has": "async function opSaveTemplate(opId) {"
+    }
    ]
   },
   {
@@ -502,9 +543,19 @@
   {
    "section": "Replay",
    "requirement": "compare with previous run",
-   "status": "missing",
+   "status": "done",
    "ru": "Сравнить с прошлым прогоном",
-   "note": "Сравнения прогонов нет."
+   "note": "Итог завершённой операции сравнивает её с прошлым прогоном той же работы: доля выполненного, ошибки, длительность.",
+   "anchors": [
+    {
+     "file": "services/op_screen.py",
+     "has": "def compare_prev("
+    },
+    {
+     "file": "services/mini_app_operations.py",
+     "has": "prev=await _prev_run(uid, op_id, d, _psc)"
+    }
+   ]
   }
  ]
 }

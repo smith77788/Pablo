@@ -47,6 +47,7 @@ async function changeVaultOwner(select) {
   const ownerId = Number(select && select.value);
   if (!Number.isSafeInteger(ownerId) || ownerId <= 0 || ownerId === VAULT_OWNER_ID) return;
   closeModal('mo-vault-settings');
+  ++_vaultOwnerRevision;
   VAULT_OWNER_ID = ownerId;
   VAULT_NAMES = {};
   _VAULT_CHATS = [];
@@ -217,20 +218,33 @@ async function saveVaultSettings() {
 
 // Экспорт: эндпоинт под Bearer-токеном → качаем через fetch+blob (window.open не шлёт заголовок).
 async function downloadVaultExport(fmt, chatId) {
+  const current = vaultExportScope(chatId);
+  if (!current()) { toast('⚠️ Обновите хранилище перед экспортом'); return; }
   toast('⬇️ Готовлю экспорт…');
   const path = vaultPath('/api/miniapp/vault/export?format='+fmt + (chatId!=null ? '&chat_id='+chatId : ''));
+  const load = () => fetch(path, {cache:'no-store',headers:{'Authorization':'Bearer '+TK}});
   try {
-    let r = await fetch(path, {cache:'no-store',headers:{'Authorization':'Bearer '+TK}});
-    if (r.status === 401) { await _reAuth(); r = await fetch(path, {cache:'no-store',headers:{'Authorization':'Bearer '+TK}}); }
-    // Было «Экспорт 500» — номер кода человеку ничего не говорит.
+    let r = await load();
+    if (!current()) return;
+    if (r.status === 401) {
+      await _reAuth();
+      if (!current()) return;
+      r = await load();
+      if (!current()) return;
+    }
     if (!r.ok) throw new Error(_errText(r, null, 'Не удалось выгрузить файл — попробуйте позже'));
     const blob = await r.blob();
+    if (!current()) return;
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
-    a.href = url; a.download = 'vault_export.'+fmt;
-    document.body.appendChild(a); a.click(); a.remove();
-    setTimeout(()=>URL.revokeObjectURL(url), 4000);
-  } catch(e) { toast('⚠️ '+errRu(e,'Не удалось')); }
+    try {
+      a.href = url; a.download = 'vault_export.'+fmt;
+      document.body.appendChild(a); a.click();
+    } finally {
+      a.remove();
+      setTimeout(()=>URL.revokeObjectURL(url), 4000);
+    }
+  } catch(e) { if (current()) toast('⚠️ '+errRu(e,'Не удалось')); }
 }
 
 // Поиск по мере набора. Раньше КАЖДАЯ буква сразу слала запрос списка и

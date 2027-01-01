@@ -140,11 +140,12 @@
   "screens/va_admin.js": 19711,
   "screens/va_workspace.js": 1546,
   "screens/vault_connect.js": 3365,
-  "screens/vault_dialogs.js": 9999,
+  "screens/vault_dialogs.js": 10042,
   "screens/vault_promo.js": 1826,
+  "screens/vault_state.js": 2370,
   "screens/widgets.js": 7779,
   "screens/workflow_map.js": 4567
  },
- "total": 1314560,
- "owner_raise": {"total": 1314560, "date": "2026-12-31", "why": "Владелец 31.12.2026: поднять лимит под PR с новыми экранами и запобежники (пакеты #1489 и #1491)"}
+ "total": 1317784,
+ "owner_raise": {"total": 1317784, "date": "2027-01-01", "why": "Владелец 31.12.2026: поднять лимит под PR с новыми экранами (пакеты #1489, #1491); 01.01.2027 выбрал следующий круг с цепочкой Хранилища (пакет 5)"}
 }

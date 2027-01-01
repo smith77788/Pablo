@@ -52,7 +52,7 @@ try {
           if(action==='reply'){
             writes.push({id,text:req.postDataJSON().text});
             await wait('reply');
-            return route.fulfill(phase==='fail' ? {status:400,json:{error:'Тестовый отказ'}} : {json:{ok:true}});
+            return route.fulfill(phase==='fail' ? {status:400,json:{error:'Тестовый отказ',code:'reply_rejected'}} : {json:{ok:true,message_id:7}});
           }
           if(action==='info') {
             if(phase==='template') await wait('template');
@@ -99,6 +99,7 @@ try {
     const input=page.locator('#vchatInput'), body=page.locator('#vchatBody');
     const show=async (id)=>page.evaluate(cid=>{ openVaultChat(cid); },id);
     const history=async name=>body.getByText('ИСТОРИЯ '+name,{exact:true}).waitFor();
+    await page.waitForFunction(()=>TK&&_deviceProof===_editorProof());
     await page.evaluate(async()=>{await openVault();});
     phase='late';
     await show(11); await enteredReq('late');
