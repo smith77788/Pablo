@@ -4,8 +4,8 @@
  "checked_on": "2026-12-30",
  "untraced_sections": {},
  "floor": {
-  "done": 25,
-  "partial": 13
+  "done": 27,
+  "partial": 12
  },
  "items": [
   {
@@ -244,9 +244,13 @@
     {
      "file": "services/op_errors.py",
      "has": "def russify_telegram_text"
+    },
+    {
+     "file": "services/op_errors.py",
+     "has": "def journal_text("
     }
    ],
-   "note": "Ответы Telegram переводятся в одной точке итога операции."
+   "note": "Ответы Telegram переводятся в одной точке: итог операции и строки журнала (карточка, журнал, отчёт)."
   },
   {
    "section": "Human errors",
@@ -302,15 +306,15 @@
   {
    "section": "Human errors",
    "requirement": "username already taken",
-   "status": "partial",
+   "status": "done",
    "ru": "Имя уже занято",
    "anchors": [
     {
-     "file": "services/channel_settings.py",
-     "has": "Этот адрес уже занят"
+     "file": "services/op_errors.py",
+     "has": "этот адрес (@имя) уже занят — выберите другой"
     }
    ],
-   "note": "Только в настройках канала, не в общем переводе итога операции."
+   "note": "Занятый адрес переводится в общем переводе ответов Telegram: в итоге операции, журнале, карточке и отчёте."
   },
   {
    "section": "Human errors",
@@ -371,8 +375,15 @@
   {
    "section": "Human errors",
    "requirement": "description too long",
-   "status": "missing",
-   "ru": "Описание слишком длинное"
+   "status": "done",
+   "ru": "Описание слишком длинное",
+   "anchors": [
+    {
+     "file": "services/op_errors.py",
+     "has": "описание длиннее 255 знаков"
+    }
+   ],
+   "note": "Слишком длинное описание канала (и «О себе» аккаунта) названо с пределом Telegram."
   },
   {
    "section": "Human errors",

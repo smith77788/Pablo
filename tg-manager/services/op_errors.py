@@ -181,7 +181,29 @@ _TG_PHRASES: tuple[tuple[re.Pattern, str], ...] = tuple(
          "аккаунту запрещено писать в группах и каналах"),
         (r"The user's privacy settings do not allow you to do this[^\n]*",
          "настройки приватности человека это запрещают"),
+        # ТЗ 27.05, раздел 14 «Human errors»: занятый адрес и слишком длинное
+        # описание. Ловим и текст Telethon, и голый код RPC (у незнакомых
+        # Telethon-у ответов в тексте только он), и формулировку Bot API.
+        (r"(?:The |this )?username is already taken[^\n]*|\bUSERNAME_OCCUPIED\b",
+         "этот адрес (@имя) уже занят — выберите другой"),
+        (r"You're admin of too many public channels[^\n]*|\bCHANNELS_ADMIN_PUBLIC_TOO_MUCH\b",
+         "у аккаунта слишком много публичных каналов — сделайте часть закрытыми "
+         "или возьмите другой аккаунт"),
+        (r"Chat about too long[^\n]*|\bCHAT_ABOUT_TOO_LONG\b|(?:Bad Request: )?description is too long",
+         "описание длиннее 255 знаков, больше Telegram не принимает — сократите его"),
+        (r"The provided bio is too long[^\n]*|\bABOUT_TOO_LONG\b",
+         "«О себе» длиннее, чем принимает Telegram (70 знаков, с Premium 140) — сократите"),
     ))
+
+
+def journal_text(text):
+    """Строка журнала операции для человека: секреты скрыты, известные ответы
+    Telegram — по-русски. Один путь для карточки операции, журнала и отчёта:
+    итог (summary) переводился и раньше, а строки журнала по целям шли
+    английским текстом Telethon."""
+    from services.operation_evidence import safe_diagnostic_text
+
+    return russify_telegram_text(safe_diagnostic_text(text))
 
 
 def russify_telegram_text(text):
