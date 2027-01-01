@@ -642,7 +642,7 @@ async def cb_sp_share_link(callback: CallbackQuery, pool: asyncpg.Pool) -> None:
         link = f"https://t.me/{me.username}?start={code}"
     except Exception as e:
         log.warning('handler error in cb_sp_share_link: %s', e)
-        link = "https://t.me/InfragramBot"
+        link = "https://t.me/mexahi3mbot"
     ready_text = (
         f"🚀 Пользуюсь Infragram — автоматизация Telegram на новом уровне. "
         f"Управление каналами, DM-кампании, прогрев аккаунтов — всё в одном месте.\n"
