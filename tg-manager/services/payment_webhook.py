@@ -313,6 +313,9 @@ def make_app(pool: asyncpg.Pool, bot: Bot, role: str = "all") -> web.Application
     if role == "worker":
         return app
     app.router.add_get("/", root_redirect)        # root → /miniapp/ redirect
+    # Публичные цены для тех, кто пришёл по ссылке и ещё не открыл бота.
+    from services import pricing_page
+    pricing_page.add_routes(app)
     app.router.add_get("/webhook/deploy", deploy_health)
     app.router.add_post("/webhook/deploy", deploy_webhook)
 
