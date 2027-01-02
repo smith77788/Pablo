@@ -477,6 +477,9 @@ def render_report(data: dict) -> str:
     if data.get("ads"):
         lines.append("")
         lines.append(html.escape(data["ads"]))
+    if data.get("exam"):
+        lines.append("")
+        lines.append(html.escape(data["exam"]))
     if data.get("advice"):
         lines.append("")
         lines.append("💡 " + html.escape(data["advice"]))
@@ -585,6 +588,8 @@ async def collect_report(pool, now: datetime) -> dict:
     data["lifecycle"] = await lifecycle(pool, end - timedelta(days=7), end)
     from services import ad_budget
     data["ads"] = ad_budget.report_line(ad_budget.monthly_cap(), await ad_budget.used(pool))
+    from services import platform_sales_exam
+    data["exam"] = platform_sales_exam.render_line(await platform_sales_exam.last_run(pool))
     data["advice"] = advice(data)
     return data
 
@@ -721,13 +726,15 @@ async def tick(pool, bot) -> dict:
     out: dict = {}
     if not enabled():
         return out
-    from services import platform_instagram, referral_offer
+    from services import platform_instagram, platform_sales_exam, referral_offer
     for name, step in (("bootstrap", lambda: bootstrap(pool)),
                        ("instagram", lambda: platform_instagram.tick(pool, bot)),
                        ("referral", lambda: referral_offer.run_once(pool, bot)),
                        ("followups", lambda: followup_sweep(pool, bot)),
                        ("report", lambda: maybe_report(pool, bot)),
-                       ("watchdog", lambda: watchdog(pool, bot))):
+                       ("watchdog", lambda: watchdog(pool, bot)),
+                       # Последним: десяток ответов модели не задерживает остальное.
+                       ("exam", lambda: platform_sales_exam.maybe_run(pool))):
         try:
             out[name] = await step()
         except Exception:

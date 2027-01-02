@@ -51,6 +51,9 @@ async def _screen(pool, uid: int) -> tuple[str, object]:
         lines.append(f"• {html.escape(str(p.get('name') or 'Без имени'))} — {state}")
         kb.button(text=f"➕ Тарифы для «{str(p.get('name') or 'менеджера')[:24]}»",
                   callback_data=PlatformSalesCb(action="tiers", pid=int(p["id"])))
+    if pa.enabled():
+        kb.button(text="🎓 Проверить менеджера Infragram",
+                  callback_data=PlatformSalesCb(action="exam"))
     kb.adjust(1)
     return "\n".join(lines), kb.as_markup()
 
@@ -92,6 +95,26 @@ async def cb_tiers(call: CallbackQuery, callback_data: PlatformSalesCb, pool=Non
         f"✅ Тарифы Infragram у менеджера: добавлено {res['created']}, "
         f"цены обновлены у {res['updated']}. Цены взяты из текущих тарифов подписки.",
         reply_markup=terminal_kb())
+
+
+@router.callback_query(PlatformSalesCb.filter(F.action == "exam"))
+async def cb_exam(call: CallbackQuery, callback_data: PlatformSalesCb, pool=None) -> None:
+    """Прогнать проверочные диалоги менеджера (services/platform_sales_exam)."""
+    from services import platform_sales_exam as exam
+    uid = int(call.from_user.id)
+    if not pacq.is_platform_owner(uid) or pool is None:
+        await call.answer("Только для администратора платформы.", show_alert=True)
+        return
+    await call.answer("Проверяю, это займёт около минуты.")
+    try:
+        run = await exam.run_exam(pool, reason="manual")
+    except Exception:
+        log.warning("platform_sales: проверка менеджера упала", exc_info=True)
+        await call.message.answer("Проверка не прошла до конца. Попробуйте позже.",
+                                  reply_markup=terminal_kb())
+        return
+    await call.message.answer(exam.render_result(run), parse_mode="HTML",
+                              reply_markup=terminal_kb())
 
 
 async def answer_newcomer(message: Message, pool=None) -> bool:
