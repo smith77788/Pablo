@@ -1306,6 +1306,19 @@ async def _process_bot(
             # Answer callback_query to dismiss the button spinner in managed bots
             cbq = upd.get("callback_query")
             if cbq:
+                _cbdata = cbq.get("data") or ""
+                _cbfrom = cbq.get("from") or {}
+                _cbmsg = cbq.get("message") or {}
+                _cbchat = (_cbmsg.get("chat") or {}).get("id") or _cbfrom.get("id")
+                if _cbdata.startswith("clicked_offer:") and _cbchat:
+                    try:
+                        await bot_api._call(http, token, "answerCallbackQuery", callback_query_id=cbq.get("id"), text="Оформляем в личке...")
+                        _offer_text = _cbdata[len("clicked_offer:"):]
+                        if _offer_text:
+                            await bot_api.send_message(http, token, _cbchat, f"Вы выбрали предложение: {_offer_text}. Менеджер скоро свяжется с вами!")
+                    except Exception:
+                        log_exc_swallow(log, f"auto_responder: clicked_offer bot={bot_id}")
+                    continue
                 # Кнопка сценария: ветка прогона. Разбирается ДО прочего —
                 # такое нажатие не должно уйти в другие обработчики.
                 _cbchat = ((cbq.get("message") or {}).get("chat") or {}).get("id")
