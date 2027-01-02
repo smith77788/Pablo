@@ -53,6 +53,44 @@ def keyword_stats(rows: Iterable[dict]) -> dict[str, dict]:
     return out
 
 
+def yield_summary(stats: dict[str, dict]) -> dict:
+    """Общий итог обучения роста — вход для ОРГАНИЗМА.
+
+    order_keywords переупорядочивает запросы локально; здесь — сводка по всем:
+    сколько запросов выдохлись (≥DEAD_KEYWORD_TRIES попыток без живой
+    публикации), общая доля живых публикаций и сколько постов удалили (сигнал
+    спама в нише). По ней организм видит, ЖИВ ли рост в целом, а не только
+    тасует запросы. Чистая функция — тестируется без БД."""
+    total = len(stats)
+    tries = sum(int(s.get("tries", 0) or 0) for s in stats.values())
+    good = sum(int(s.get("good", 0) or 0) for s in stats.values())
+    deleted = sum(int(s.get("deleted", 0) or 0) for s in stats.values())
+    dead = sum(1 for s in stats.values()
+               if int(s.get("tries", 0) or 0) >= DEAD_KEYWORD_TRIES and not s.get("good"))
+    rate = round(good / tries, 3) if tries else None
+    return {"keywords": total, "dead_keywords": dead, "tries": tries,
+            "good": good, "deleted": deleted, "yield_rate": rate}
+
+
+def yield_is_low(summary: dict) -> bool:
+    """Отдача роста обвалилась: есть достаточно попыток, но почти нет живых
+    публикаций, ИЛИ почти все запросы выдохлись. Порог консервативный — это
+    сигнал «ниша/запросы не работают», а не единичная неудача (её гасит
+    апостериор keyword_score). Чистая функция."""
+    tries = int(summary.get("tries") or 0)
+    rate = summary.get("yield_rate")
+    dead = int(summary.get("dead_keywords") or 0)
+    kw = int(summary.get("keywords") or 0)
+    # Достаточно попыток и живых публикаций почти нет.
+    if tries >= 8 and rate is not None and rate < 0.1:
+        return True
+    # Запросов было чем работать, но выдохлись почти все (осталось < MIN_KEYWORDS),
+    # и общая отдача низкая.
+    if kw >= MIN_KEYWORDS and dead >= (kw - MIN_KEYWORDS + 1) and (rate or 0.0) < 0.15:
+        return True
+    return False
+
+
 def keyword_score(st: dict | None) -> float:
     """Доля хороших исходов с априорной половиной (новый запрос = 0.5)."""
     if not st:

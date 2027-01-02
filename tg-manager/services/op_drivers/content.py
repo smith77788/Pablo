@@ -982,6 +982,19 @@ async def _exec_niche_growth_post(
                 if _dropped_kws:
                     _w.log.info("niche_growth_post op=%d: по опыту отсеяны запросы %s",
                              op_id, _dropped_kws)
+                # Организм: не только тасуем запросы локально, но и сообщаем
+                # организму, когда отдача ниши обвалилась — чтобы мир-снимок,
+                # мозг и сердцебиение увидели «рост выдыхается» и предупредили
+                # владельца, а не жгли флот впустую. Fail-soft.
+                try:
+                    _ys = _gl.yield_summary(_stats)
+                    if _gl.yield_is_low(_ys):
+                        from services.organism import spine as _spine
+                        await _spine.emit(pool, owner_id, "growth_yield_low",
+                                          {"op_id": op_id, "dropped": _dropped_kws[:20],
+                                           **_ys})
+                except Exception:
+                    _w.log_exc_swallow(_w.log, f"niche_growth_post op={op_id}: сигнал организму")
         except Exception:
             _w.log_exc_swallow(_w.log, f"niche_growth_post op={op_id}: обучение недоступно")
 
