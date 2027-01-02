@@ -1903,9 +1903,9 @@ async def open_order_for_dialog(pool, owner_id: int, bot_id: int,
     товар — это новый заказ."""
     r = await pool.fetchrow(
         """SELECT * FROM bot_sales_orders
-           WHERE bot_id=$1 AND customer_chat_id=$2 AND status IN ('new','confirmed')
-             AND paid_at IS NULL
-           ORDER BY created_at DESC LIMIT 1""", bot_id, customer_chat_id)
+           WHERE bot_id=$1 AND customer_chat_id=$2 AND owner_id=$3
+             AND status IN ('new','confirmed') AND paid_at IS NULL
+           ORDER BY created_at DESC LIMIT 1""", bot_id, customer_chat_id, owner_id)
     if r:
         return dict(r)
     return await create_order(pool, owner_id, bot_id, persona_id, customer_chat_id, **kw)
