@@ -54,6 +54,13 @@ class Pool:
     async def fetchval(self, sql, *args):
         return 1
 
+    # Проверка владельца новых целей (target_sets.resolve): «свои» — все, кроме FOREIGN.
+    async def fetch(self, sql, *args):
+        return [{"id": i} for i in args[1] if i not in FOREIGN]
+
+
+FOREIGN = {-999}
+
 
 def _launch(monkeypatch, row, payload):
     pytest.importorskip("aiohttp.test_utils")
@@ -102,3 +109,12 @@ def test_launch_does_not_grow_past_the_template_beyond_the_floor(monkeypatch):
     many = list(range(-1, -(opv.RETARGET_GROWTH_FLOOR + 3), -1))
     (status, body), sent = _launch(monkeypatch, _row([-1]), {"channel_ids": many})
     assert status == 400 and "больше, чем в шаблоне" in body["error"] and not sent
+
+
+def test_launch_refuses_other_peoples_or_malformed_targets(monkeypatch):
+    """Разбор прода 02.01.2027 (#1324): сырой channel_ids шёл в params без
+    проверки — чужие id, строка или словарь проходили проверку длины."""
+    for bad in ([-5, -999], "-5,-6", {"a": 1}, [True]):
+        (status, body), sent = _launch(monkeypatch, _row([-1, -2]), {"channel_ids": bad})
+        assert status == 400 and not sent, bad
+        assert body["error"]

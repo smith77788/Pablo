@@ -289,6 +289,19 @@ RETARGET_FIELDS = (("channel_ids", "channel"), ("account_ids", "account"))
 RETARGET_GROWTH_FLOOR = 100
 
 
+async def owned_retarget_ids(pool, owner_id: int, field: str, raw) -> list[int]:
+    """Новые цели копии или шаблона — только id владельца, только список чисел.
+
+    Мини-апп шлёт общий выбор (*_select), и middleware уже сверяет его с
+    владельцем. Но сырой channel_ids/account_ids в теле запроса шёл в params
+    как есть: строка или словарь проходили проверку длины, чужие id — тоже
+    (#1324, разбор прода 02.01.2027). TargetSelectError — ValueError с текстом
+    для человека."""
+    from services import target_sets
+    return await target_sets.resolve(pool, owner_id, {"kind": dict(RETARGET_FIELDS)[field],
+                                                      "ids": raw})
+
+
 def retarget_field(params: Any) -> tuple[str, str] | None:
     """(поле, вид целей), если цели операции — список id, иначе None."""
     if not isinstance(params, dict):

@@ -163,7 +163,11 @@ def setup_routes(app: web.Application, pool) -> None:
                 rt = opv.retarget_field(params)
                 if rt is None or new_targets != [rt[0]]:
                     return _err("У этой операции цели задаются по-другому — на другие цели её не запустить", 400)
-                old_ids, ids = params[rt[0]], data[rt[0]]
+                old_ids = params[rt[0]]
+                try:
+                    ids = await opv.owned_retarget_ids(pool, uid, rt[0], data[rt[0]])
+                except ValueError as exc:
+                    return _err(str(exc), 400)
                 if len(ids) > max(len(old_ids), opv.RETARGET_GROWTH_FLOOR):
                     return _err(f"Целей {len(ids)} — больше, чем в шаблоне ({len(old_ids)}). "
                                 "Запустите с экрана действия: там свои ограничения", 400)
