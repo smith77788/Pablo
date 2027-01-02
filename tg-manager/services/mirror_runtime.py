@@ -59,6 +59,9 @@ async def _poll_one(mirror_id: int, bot, dp, pool, http, allowed_updates, dead: 
     from aiogram.exceptions import (TelegramUnauthorizedError,
                                     TelegramRetryAfter, TelegramNetworkError)
     from aiogram.types import Update
+    from services.platform_bot_transport import is_platform_bot_id
+    if is_platform_bot_id(bot.id):
+        return
     token_fp = _fp(bot.token)
     # getUpdates требует отсутствия вебхука. Накопленное не выбрасываем.
     try:
@@ -109,6 +112,7 @@ async def run(pool, dp, http, main_bot=None, allowed_updates=None) -> None:
     tasks: dict[int, dict] = {}       # mirror_id -> {task, bot, fp}
     dead: set[str] = set()            # token_fp отозванных — не поднимать заново
     from services.token_vault import decrypt_token
+    from services.platform_bot_transport import is_platform_bot_id, token_bot_id
     while True:
         try:
             rows = await pool.fetch(
@@ -119,7 +123,9 @@ async def run(pool, dp, http, main_bot=None, allowed_updates=None) -> None:
         want: dict[int, str] = {}
         for r in rows:
             try:
-                want[int(r["id"])] = decrypt_token(r["token_enc"])
+                token = decrypt_token(r["token_enc"])
+                if not is_platform_bot_id(token_bot_id(token), main_bot):
+                    want[int(r["id"])] = token
             except Exception as e:
                 log.debug("mirror_runtime: токен зеркала %s не расшифрован: %s", r["id"], e)
         # Погасить удалённые и те, у кого сменился токен (перезапуск).

@@ -215,6 +215,7 @@ def note(d) -> str:
     """Одна строка для шапки переписки. Пусто — говорить нечего."""
     if not d:
         return ""
+    from bot.utils.fmt import num_ru
     from services.unpaid_invoices import money_text
 
     parts = []
@@ -233,14 +234,13 @@ def note(d) -> str:
                 currency = row['currency']
                 minor = int(row['amount_minor'])
                 if currency == 'XTR':
-                    value = f"{minor:,}".replace(',', ' ')
-                    billed.append(f"{value} XTR")
+                    billed.append(f"{num_ru(minor)} XTR")
                 elif currency in {"RUB", "USD", "EUR", "UAH", "KZT"}:
                     billed.append(money_text([{'currency': currency, 'total_cents': minor}]))
                 else:
                     # The catalog accepts arbitrary codes; unknown exponents must
                     # not be silently interpreted as two decimal places.
-                    billed.append(f"{minor:,}".replace(',', ' ') + f" мин. ед. {currency}")
+                    billed.append(f"{num_ru(minor)} мин. ед. {currency}")
             text += "; выставлено: " + " + ".join(billed)
             if known < count:
                 text += f" ({known} из {count} счетов)"
