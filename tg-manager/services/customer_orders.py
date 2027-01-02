@@ -39,6 +39,14 @@ SELECT o.currency,
        SUM(o.total_cents) FILTER (
            WHERE o.paid_at IS NULL AND o.invoice_sent_at IS NOT NULL
              AND o.status <> 'cancelled') AS waiting_cents,
+       COUNT(*) FILTER (
+           WHERE o.paid_at IS NULL AND o.invoice_sent_at IS NOT NULL
+             AND o.invoice_amount > 0 AND NULLIF(TRIM(o.invoice_currency), '') IS NOT NULL
+             AND o.status <> 'cancelled') AS waiting_invoice_n,
+       SUM(o.invoice_amount) FILTER (
+           WHERE o.paid_at IS NULL AND o.invoice_sent_at IS NOT NULL
+             AND o.invoice_amount > 0 AND NULLIF(TRIM(o.invoice_currency), '') IS NOT NULL
+             AND o.status <> 'cancelled') AS waiting_invoice_amount,
        MIN(o.invoice_sent_at) FILTER (
            WHERE o.paid_at IS NULL AND o.invoice_sent_at IS NOT NULL
              AND o.status <> 'cancelled') AS oldest_invoice_at,
@@ -64,9 +72,10 @@ def summary(rows) -> dict | None:
 
     Чистая функция: её проверяют тесты без базы.
     """
-    paid_n = waiting_n = 0
+    paid_n = waiting_n = waiting_invoice_n = 0
     paid: dict[str, int] = {}
     wait: dict[str, int] = {}
+    invoices: dict[str, int] = {}
     last_paid_at = None
     oldest_invoice_at = None
     waiting_order_id = None
@@ -87,6 +96,13 @@ def summary(rows) -> dict | None:
             cents = int(r.get("waiting_cents") or 0)
             if cur and cents:
                 wait[cur] = wait.get(cur, 0) + cents
+            # Recorded invoice amount is not catalog value. XTR uses whole Stars.
+            invoice_cur = (r.get("invoice_currency") or "").strip().upper()
+            invoice_n = int(r.get("waiting_invoice_n") or 0)
+            invoice_amount = int(r.get("waiting_invoice_amount") or 0)
+            if invoice_cur and invoice_n > 0 and invoice_amount > 0:
+                waiting_invoice_n += invoice_n
+                invoices[invoice_cur] = invoices.get(invoice_cur, 0) + invoice_amount
             when = r.get("oldest_invoice_at")
             if when is not None and (oldest_invoice_at is None
                                      or when < oldest_invoice_at):
@@ -103,6 +119,9 @@ def summary(rows) -> dict | None:
         "last_paid_at": last_paid_at,
         "waiting_n": waiting_n,
         "waiting_money": _money(wait),
+        "waiting_invoice_n": waiting_invoice_n,
+        "waiting_invoice_amounts": [
+            {"currency": c, "amount_minor": v} for c, v in sorted(invoices.items())],
         "oldest_invoice_at": oldest_invoice_at,
         "waiting_order_id": waiting_order_id,
     }
@@ -196,6 +215,7 @@ def note(d) -> str:
     """Одна строка для шапки переписки. Пусто — говорить нечего."""
     if not d:
         return ""
+    from bot.utils.fmt import num_ru
     from services.unpaid_invoices import money_text
 
     parts = []
@@ -204,9 +224,33 @@ def note(d) -> str:
         parts.append(f"оплачено заказов: {int(d['paid_n'])}"
                      + (f" на {money}" if money else ""))
     if int(d.get("waiting_n") or 0) > 0:
-        money = money_text(d.get("waiting_money"))
-        parts.append(f"ждёт оплаты: {int(d['waiting_n'])}"
-                     + (f" на {money}" if money else ""))
+        count = int(d['waiting_n'])
+        known = int(d.get("waiting_invoice_n") or 0)
+        amounts = d.get("waiting_invoice_amounts") or []
+        text = f"ждёт оплаты: {count}"
+        if known and amounts:
+            billed = []
+            for row in amounts:
+                currency = row['currency']
+                minor = int(row['amount_minor'])
+                if currency == 'XTR':
+                    billed.append(f"{num_ru(minor)} XTR")
+                elif currency in {"RUB", "USD", "EUR", "UAH", "KZT"}:
+                    billed.append(money_text([{'currency': currency, 'total_cents': minor}]))
+                else:
+                    # The catalog accepts arbitrary codes; unknown exponents must
+                    # not be silently interpreted as two decimal places.
+                    billed.append(f"{num_ru(minor)} мин. ед. {currency}")
+            text += "; выставлено: " + " + ".join(billed)
+            if known < count:
+                text += f" ({known} из {count} счетов)"
+        else:
+            # Legacy rows without a complete invoice receipt retain order value,
+            # explicitly labelled; never invent a billed amount or currency.
+            money = money_text(d.get("waiting_money"))
+            if money:
+                text += f"; стоимость заказов: {money}"
+        parts.append(text)
     return "; ".join(parts)
 
 

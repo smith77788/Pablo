@@ -716,7 +716,9 @@ async def get_thread(pool, owner_id: int, peer_user_id: int, limit: int = 200,
         name = name or (r.get("peer_name") or "")
         username = username or (r.get("peer_username") or "")
     cid = None
-    row = await _safe(pool,
+    # A missing contact is definitive only after the owner-scoped identity read.
+    # Failure is not permission to present a previously linked client as new.
+    row = await _thread_read(pool,
         "SELECT id, display_name, first_name, username FROM unified_contacts "
         "WHERE owner_id=$1 AND telegram_user_id=$2 LIMIT 1", uid, pid)
     if row:
