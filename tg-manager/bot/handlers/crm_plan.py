@@ -245,14 +245,13 @@ async def crm_export_all(callback: CallbackQuery, pool: asyncpg.Pool) -> None:
     try:
         data = await crm_export_all.build(pool, callback.from_user.id)
     except Exception:
-        log.exception("crm_export_all uid=%s", callback.from_user.id)
+        log.warning("crm_export_all: архив не собран")
         await safe_answer(callback, "⚠️ Не получилось собрать архив, попробуйте ещё раз", show_alert=True)
         return
     await safe_answer(callback)
     await callback.message.answer_document(
         BufferedInputFile(data, filename="crm-export.zip"),
-        caption="Все ваши данные CRM: клиенты, сделки, обещания, желания, заказы, товары. "
-                "Только данные вашего бизнеса.")
+        caption="Архив CRM вашего бизнеса. Состав и полнота выгрузки указаны в README.txt.")
 
 
 

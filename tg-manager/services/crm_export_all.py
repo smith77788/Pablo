@@ -69,22 +69,34 @@ def _csv(rows: list[dict]) -> bytes:
     return ("\ufeff" + buf.getvalue()).encode("utf-8")
 
 
-def to_zip(tables: dict[str, list[dict]]) -> bytes:
+def to_zip(tables: dict[str, list[dict]], *, unavailable: tuple[str, ...] = ()) -> bytes:
     """ZIP с CSV на таблицу и README. ЧИСТАЯ (сборка в памяти)."""
     out = io.BytesIO()
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
         for name, rows in tables.items():
             z.writestr(name, _csv(rows))
-        files = "\n".join(f"- {n}: {len(r)} строк" for n, r in tables.items()) or "- нет данных"
-        z.writestr("README.txt", _README.format(files=files))
+        files = "\n".join(f"- {n}: {len(r)} строк" for n, r in tables.items()) or ("- нет успешно выгруженных таблиц" if unavailable else "- нет данных")
+        readme = _README.format(files=files)
+        if unavailable:
+            readme = readme.replace("Все данные CRM", "Неполная выгрузка CRM", 1)
+            readme += "\nНе выгружены: " + ", ".join(unavailable) + ". Повторите выгрузку позднее.\n"
+        limited = [name for name, rows in tables.items() if len(rows) >= MAX_ROWS]
+        if limited:
+            readme = readme.replace("Все данные CRM", "Выгрузка CRM", 1)
+            readme += "\nДостигнут лимит строк; полнота не подтверждена: " + ", ".join(limited) + ".\n"
+        z.writestr("README.txt", readme)
     return out.getvalue()
 
 
 async def build(pool, owner_id: int) -> bytes:
     tables: dict[str, list[dict]] = {}
+    unavailable = []
     for name, sql in QUERIES.items():
         try:
             tables[name] = [dict(r) for r in await pool.fetch(sql, int(owner_id))]
         except Exception:
-            log.debug("crm_export_all: %s не выгружена owner=%s", name, owner_id, exc_info=True)
-    return to_zip(tables)
+            # Database exceptions can include private row values. Report only
+            # the fixed table label; never log exception text or traceback.
+            log.warning("crm_export_all: %s не выгружена", name)
+            unavailable.append(name)
+    return to_zip(tables, unavailable=tuple(unavailable))

@@ -291,7 +291,7 @@ def setup_routes(app: web.Application, pool) -> None:
             from services import crm_export_all
             return _file(await crm_export_all.build(pool, uid), "crm-export.zip", "application/zip")
         except Exception as exc:
-            log.exception("crm_tools export uid=%s", uid)
+            log.warning("crm_tools export: архив не собран")
             return _owner_reason.response(exc)
 
     async def zero(request: web.Request) -> web.Response:
