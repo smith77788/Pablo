@@ -134,7 +134,8 @@ async def test_primary_recovery_after_soft_delete_with_real_postgres(monkeypatch
         for bot_id,token in ((BOT,TOKEN),(OTHER,OTHER_TOKEN)):
             await pool.execute('INSERT INTO managed_bots(bot_id,token,username,added_by,is_active,use_webhook) VALUES($1,$2,$3,998881,TRUE,FALSE)',bot_id,token,f'fixture_{bot_id}')
         await M.sync(pool,None)
-        assert calls==[(OTHER_TOKEN,'setWebhook')]
+        # Общая тестовая база держит боты других тестов: смотрим только свои.
+        assert [c for c in calls if c[0] in (TOKEN,OTHER_TOKEN)]==[(OTHER_TOKEN,'setWebhook')]
         assert await pool.fetchval('SELECT use_webhook FROM managed_bots WHERE bot_id=$1',BOT) is False
         assert await pool.fetchval('SELECT use_webhook FROM managed_bots WHERE bot_id=$1',OTHER) is True
         # A historical managed webhook receipt remains after the UI hides a row.
