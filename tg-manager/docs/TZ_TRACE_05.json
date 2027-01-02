@@ -453,7 +453,7 @@
    "anchors": [
     {
      "file": "services/op_preview.py",
-     "has": "advice = _advice(readiness, forecast, int(total_items or 0))"
+     "has": "advice = _advice(readiness, forecast, int(total_items or 0), pressure)"
     }
    ]
   },

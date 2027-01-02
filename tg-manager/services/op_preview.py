@@ -140,7 +140,10 @@ async def summarize(pool, owner_id: int, op_type: str, params: dict, *,
     conflicts = await _conflicts(pool, owner_id, params or {})
     if conflicts:
         lines.extend(conflicts.pop("lines"))
-    advice = _advice(readiness, forecast, int(total_items or 0))
+    pressure = await _pressure(pool, owner_id)
+    if pressure:
+        lines.append(pressure["line"])
+    advice = _advice(readiness, forecast, int(total_items or 0), pressure)
     lines.extend(advice)
     return {
         "preview": True,
@@ -155,6 +158,7 @@ async def summarize(pool, owner_id: int, op_type: str, params: dict, *,
         "not_ready": readiness,
         "conflicts": conflicts,
         "advice": advice,
+        "pressure": pressure,
         "undo": undo["kind"],
         "lines": lines,
     }
@@ -365,7 +369,8 @@ async def _conflicts(pool, owner_id: int, params: dict) -> dict | None:
                     for r in hits[:10]]}
 
 
-def _advice(readiness: dict | None, forecast: dict | None, items: int) -> list[str]:
+def _advice(readiness: dict | None, forecast: dict | None, items: int,
+            pressure: dict | None = None) -> list[str]:
     """Советы перед запуском по фактам самого предпросмотра (ТЗ 27.05,
     раздел 05, «Operation simulation: recommendations»).
 
@@ -390,7 +395,51 @@ def _advice(readiness: dict | None, forecast: dict | None, items: int) -> list[s
     if items >= 20 and fail * 5 >= items:
         out.append("Совет: прогноз ждёт много неудач. Запустите сначала на части целей "
                    "и посмотрите итог, а потом на остальных.")
+    if int((pressure or {}).get("score") or 0) >= _PRESSURE_ADVICE_FROM:
+        out.append("Совет: флот сейчас под высокой нагрузкой, и операция пойдёт медленнее "
+                   "и с большим числом пауз от Telegram. Запустите позже или меньшей частью.")
     return out
+
+
+# Давление на флот (ТЗ 27.05, раздел 11 «Operation forecasting: pressure level»).
+# Строку показываем с «Умеренной» (31+), совет — с «Высокой» (61+): уровни те же,
+# что на экране «Инфраструктура» (infra_pressure.pressure_level).
+_PRESSURE_LINE_FROM = 31
+_PRESSURE_ADVICE_FROM = 61
+_PRESSURE_WHY = {
+    "cooldown": "много аккаунтов на остывании",
+    "restriction": "часть аккаунтов ограничена",
+    "flood": "Telegram часто просит паузу",
+    "queue": "много операций уже в работе",
+    "proxy": "прокси часто не отвечают",
+    "trust": "много аккаунтов с низким доверием",
+}
+
+
+async def _pressure(pool, owner_id: int) -> dict | None:
+    """Давление на флот сейчас — тем же расчётом, что экран «Инфраструктура»,
+    но только чтением (cache=False). Ниже «Умеренной» строки нет, сбой или
+    медленный ответ — тоже нет: подтверждение работает как раньше."""
+    try:
+        import asyncio
+
+        from services import infra_pressure
+        data = await asyncio.wait_for(infra_pressure.compute_pressure(pool, owner_id, cache=False), 2.0)
+    except Exception:
+        log.debug("op_preview: pressure unavailable", exc_info=True)
+        return None
+    if not isinstance(data, dict) or data.get("error"):
+        return None
+    score = int(data.get("score") or 0)
+    if score < _PRESSURE_LINE_FROM:
+        return None
+    comps = ((data.get("breakdown") or {}).get("components") or {})
+    top = max(comps, key=lambda k: comps.get(k) or 0) if comps else None
+    why = _PRESSURE_WHY.get(top or "")
+    line = f"Давление на флот: {str(data.get('level_label') or '').lower()} ({score} из 100)"
+    if why:
+        line += f", главное: {why}"
+    return {"score": score, "level": data.get("level_label"), "main": top, "line": line}
 
 
 def _minutes_ru(m: int) -> str:
