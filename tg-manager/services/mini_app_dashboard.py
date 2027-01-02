@@ -980,6 +980,42 @@ async def attention_items(pool, uid: int) -> dict:
         except Exception:
             log.warning("attention: reply_slow", exc_info=True)
 
+    async def _blk23(add):
+        # ── Инфраструктура раздроблена ─────────────────────────────────────
+        # ТЗ 27.05, раздел 11: «infrastructure fragmentation». Экосистемы
+        # заведены, а часть ресурсов живёт вне их: массовое действие «по
+        # экосистеме» эти каналы, ботов и аккаунты не возьмёт, а здоровье и
+        # давление экосистем их не видят. И связи рвутся: канал в одной
+        # экосистеме, его аккаунт-админ — только в другой. Пока экосистем
+        # нет, карточки нет: дробить нечего.
+        try:
+            from services import ecosystem_brain
+
+            f = await ecosystem_brain.fragmentation(pool, uid)
+            loose = f["loose_channels"] + f["loose_bots"] + f["loose_accounts"]
+            split = f["split_channels"]
+            if not (loose or split):
+                return
+            parts = []
+            for key, word in (("loose_channels", "каналов и групп"), ("loose_bots", "ботов"),
+                              ("loose_accounts", "аккаунтов")):
+                if f[key]:
+                    parts.append(f"{word} {f[key]}")
+            detail = []
+            if loose:
+                detail.append("Вне экосистем: " + ", ".join(parts) + ". Массовые действия "
+                              "«по экосистеме» их не возьмут, здоровье экосистем их не видит.")
+            if split:
+                detail.append(f"Каналов, чей аккаунт-админ живёт в другой экосистеме: {split}. "
+                              "Работа в одной экосистеме заденет другую.")
+            detail.append("Состав меняется в разделе «Экосистемы».")
+            add("eco_fragmented", "medium" if split else "info",
+                f"Инфраструктура раздроблена: {loose + split}",
+                " ".join(detail),
+                loose + split)
+        except Exception:
+            log.warning("attention: eco_fragmented", exc_info=True)
+
     def _collector():
         got: list[dict] = []
 
@@ -994,7 +1030,7 @@ async def attention_items(pool, uid: int) -> dict:
     _blocks = (_blk0, _blk1, _blk2, _blk3, _blk4, _blk5, _blk6, _blk7, _blk8,
                _blk9, _blk10, _blk11, _blk12, _blk13, _blk14, _blk15,
                _blk16, _blk17, _blk18, _blk19, _blk20, _blk21,
-               _blk22)
+               _blk22, _blk23)
     _bins = [_collector() for _ in _blocks]
     await asyncio.gather(*(blk(add_) for blk, (_, add_) in zip(_blocks, _bins)))
     for got, _ in _bins:
