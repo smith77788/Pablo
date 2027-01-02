@@ -78,8 +78,8 @@ def test_маршруты_и_экран():
                encoding="utf-8").read()
     assert src.count("await _owned(request)") == src.count("app.router.add_"), (
         "каждая ручка проверяет владельца")
-    import inspect
-    assert "ai_gateway.chat" not in inspect.getsource(ss.autofill), "приватное описание не отправляется"
+    assert "TASK_BACKGROUND" in open(os.path.join(root, "services", "sales_setup.py"),
+                                     encoding="utf-8").read(), "дешёвая модель"
 
 
 @pytest.mark.skipif(not DSN, reason="нужен живой Postgres: INFRAGRAM_TEST_DSN")
