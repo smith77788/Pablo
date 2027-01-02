@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import logging
-import os
 
 log = logging.getLogger(__name__)
 
@@ -22,7 +21,8 @@ def is_platform_bot_id(bot_id, main_bot=None) -> bool:
         return False
     if identity <= 0:
         return False
-    configured = token_bot_id(os.getenv('MANAGER_BOT_TOKEN', ''))
+    from config import env_text
+    configured = token_bot_id(env_text("MANAGER_BOT_TOKEN"))
     try:
         runtime = int(getattr(main_bot, 'id', 0) or 0)
     except (TypeError, ValueError):
@@ -37,7 +37,8 @@ def is_platform_bot_token(token: str) -> bool:
 
 def _owned_managed_hook(bot_id: int) -> str | None:
     # Only Railway's own runtime domain, never an arbitrary configured URL.
-    domain = os.getenv('RAILWAY_PUBLIC_DOMAIN', '').strip().lower()
+    from config import env_text
+    domain = env_text("RAILWAY_PUBLIC_DOMAIN").strip().lower()
     if not domain or not domain.endswith('.up.railway.app') or any(c in domain for c in '/:@?#'):
         return None
     from services.managed_bot_webhooks import hook_url
@@ -51,7 +52,8 @@ async def prepare_primary_polling(pool, bot) -> bool:
     exact service (including a soft-deleted managed row) can be relinquished
     while preserving pending updates. No URL/token or update body is logged.
     """
-    if os.getenv('WEBHOOK_URL') or not is_platform_bot_id(bot.id):
+    from config import env_text
+    if env_text("WEBHOOK_URL") or not is_platform_bot_id(bot.id):
         return False
     try:
         info = await bot.get_webhook_info()
