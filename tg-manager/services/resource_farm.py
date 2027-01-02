@@ -877,8 +877,9 @@ def choose_source(ai_share: int, have_templates: bool, rng: random.Random | None
 # каналов на бесплатном ИИ с дневной долей (services/llm_share): длинный пост
 # на 300–700 символов стоил впятеро больше токенов, а Groq упирается именно в
 # токены в сутки. Одна живая фраза держит канал живым и тратит долю экономно.
-# 29.12.2026 владелец: «ограничь постов количество в 50 символов» — пост ИИ
-# фермы не длиннее 50 символов (fit_ai_post обрезает по слову).
+# 29.12.2026 владелец: «ограничь постов количество в 50 символов» — любой пост
+# фермы не длиннее 50 символов: ИИ, заготовка, реплика в группе (fit_post),
+# черновик лаборатории не одобряется длиннее (staging.review).
 FARM_POST_MAX_CHARS = 50
 FARM_POST_MIN_CHARS = 15
 # Потолок токенов — не длина поста, а запас: Groq отдаёт рассуждающую модель
@@ -898,6 +899,34 @@ def fit_ai_post(text: str, limit: int = FARM_POST_MAX_CHARS) -> str:
     if " " in cut and text[limit] not in " ":
         cut = cut.rsplit(" ", 1)[0]
     return cut.rstrip(" ,;:—-")
+
+
+_TAG_RE = re.compile(r"<[^<>]*>")
+
+
+def visible_text(text: str) -> str:
+    """Что увидит читатель: без HTML-тегов и сущностей, пробелы схлопнуты. ЧИСТАЯ."""
+    import html
+    return " ".join(html.unescape(_TAG_RE.sub("", text or "")).split())
+
+
+def post_fits(text: str, limit: int = FARM_POST_MAX_CHARS) -> bool:
+    return len(visible_text(text)) <= limit
+
+
+def fit_post(text: str, limit: int = FARM_POST_MAX_CHARS) -> str:
+    """Любой пост фермы (заготовка, ИИ, реплика в группе) не длиннее limit видимых символов.
+
+    01.01.2027 владелец: «ферма отлёжки до сих пор публикует длинные посты и не учитывает
+    ограничение в 50 символов». PR 1355 обрезал только пост ИИ, а заготовки уходили
+    целиком (до 3900 символов) — и в каждый пост, где ИИ не ответил или выпала
+    заготовка. Короткий пост остаётся как есть, с разметкой и переносами; длинный
+    становится простой строкой, обрезанной по слову. ЧИСТАЯ.
+    """
+    text = (text or "").strip()
+    if post_fits(text, limit):
+        return text
+    return fit_ai_post(visible_text(text), limit)
 
 
 def ai_post_prompt(profile: dict, title: str, recent: list[str]) -> tuple[str, str]:

@@ -99,7 +99,8 @@ def test_the_only_executor_is_reported_as_a_single_point():
     assert diagnosis.single_points([one, two]) == [{"account": 1, "resources": ["farm:1"]}]
 
 
-TEXT = "Как выбрать первый телескоп. По данным клуба, 70% новичков покупают слишком сложный. Начните с бинокля."
+# Пост фермы — до 50 символов (слово владельца 29.12.2026): черновик с утверждением тоже короткий.
+TEXT = "По данным клуба, 70% берут сложный телескоп."
 VALUES = {"purpose": "publish", "topic": "космос", "language": "ru"}
 
 
@@ -112,7 +113,8 @@ def test_a_claim_needs_a_source_before_approval():
     assert not staging.review(TEXT.replace("70", "90"), VALUES, proofs, [])["can_approve"]
 
 
-@pytest.mark.parametrize("text,code", [("", "empty"), ("а" * 4097, "long"), ("{Привет|Здравствуйте}, друзья", "spin")])
+@pytest.mark.parametrize("text,code", [("", "empty"), ("а" * 4097, "long"), ("а" * 51, "long"),
+                                       ("{Привет|Здравствуйте}, друзья", "spin")])
 def test_a_text_telegram_or_a_reader_cannot_take_is_blocked(text, code):
     assert code in {i["code"] for i in staging.review(text, VALUES, {}, [])["issues"] if i["blocking"]}
 

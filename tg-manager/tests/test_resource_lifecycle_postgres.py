@@ -26,7 +26,8 @@ from services.resource_lifecycle import drafts, executor, profiles, store
 from services.resource_lifecycle.store import LifecycleError
 
 SECRET = "only-a-disposable-lifecycle-fixture"
-TEXT = "Как выбрать первый телескоп: на что смотреть в магазине и чего не бояться новичку. Начните с бинокля."
+# Пост фермы — до 50 символов (слово владельца 29.12.2026), и вместе с правкой « Удачи.» тоже.
+TEXT = "Первый телескоп: начните с бинокля."
 
 
 class NoDelay(random.Random):

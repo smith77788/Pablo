@@ -7,9 +7,12 @@ from __future__ import annotations
 
 import re
 
+from services.resource_farm import FARM_POST_MAX_CHARS, visible_text
 from services.resource_lifecycle import genome
 
-TEXT_LIMIT = 4096
+# Черновик лаборатории выходит в канал или группу фермы, а пост фермы — не длиннее
+# FARM_POST_MAX_CHARS видимых символов (слово владельца 29.12.2026, повторено 01.01.2027).
+TEXT_LIMIT = FARM_POST_MAX_CHARS
 _SENTENCE = re.compile(r"[^.!?…\n]+[.!?…]*")
 _CLAIM_RULES = (
     (re.compile(r"\d+(?:[.,]\d+)?\s?(?:%|процент|percent)", re.I), "доля"),
@@ -63,8 +66,9 @@ def review(text: str, values: dict, proofs: dict[str, str], recent: list[str]) -
     body = text.strip()
     if not body:
         add("empty", "Текст пустой")
-    if len(body) > TEXT_LIMIT:
-        add("long", f"Telegram принимает до {TEXT_LIMIT} символов, сейчас {len(body)}")
+    shown = len(visible_text(body))
+    if shown > TEXT_LIMIT:
+        add("long", f"Пост фермы — до {TEXT_LIMIT} символов, сейчас {shown}. Сократите текст")
     if _SPIN.search(body):
         add("spin", "В тексте остались варианты {а|б}: читатель увидит скобки")
     found = claims(body)
@@ -82,9 +86,7 @@ def review(text: str, values: dict, proofs: dict[str, str], recent: list[str]) -
     head = _norm(body)[:120]
     if head and any(head[:80] == _norm(x)[:80] for x in recent if x):
         add("repeat", "Публикация с таким началом уже была")
-    if len(body) < 80 and body:
-        add("short", "Меньше 80 символов: проверьте, есть ли польза читателю", False)
     if values.get("purpose") == "archive":
         add("archive", "Ресурс на хранении не публикует")
     return {"issues": issues, "claims": found, "can_approve": not any(i["blocking"] for i in issues),
-            "length": len(body), "limit": TEXT_LIMIT}
+            "length": shown, "limit": TEXT_LIMIT}

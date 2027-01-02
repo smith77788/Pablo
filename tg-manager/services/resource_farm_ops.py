@@ -615,7 +615,7 @@ async def _make_text(pool, owner_id: int, res: dict, profile: dict | None,
         if not templates:
             return "", ""
     body = rng.choice(templates)
-    return rf.spin(body, rng)[:3900], "template"
+    return rf.fit_post(rf.spin(body, rng)), "template"
 
 
 async def _post_one(pool, owner_id: int, acc: dict, res: dict, profile, rng) -> str:
@@ -1446,12 +1446,13 @@ async def _chat_line(owner_id: int, title: str, topic: str) -> str:
     try:
         from services import ai_gateway, llm_share
         txt = await ai_gateway.complete(
-            f"Напиши одну короткую естественную реплику (до 120 символов) участника чата «{title}» "
+            f"Напиши одну короткую естественную реплику (до {rf.FARM_POST_MAX_CHARS} символов) "
+            f"участника чата «{title}» "
             f"на тему {topic or title}. Без кавычек и эмодзи-спама.",
             system="Ты — обычный участник Telegram-чата. Пиши по-русски, разговорно.",
             owner_id=owner_id, max_tokens=rf.FARM_POST_MAX_TOKENS, temperature=1.0,
             share=llm_share.FARM)
-        return (txt or "").strip().strip('"«»')[:200]
+        return rf.fit_ai_post(txt or "")
     except Exception:
         return ""
 
