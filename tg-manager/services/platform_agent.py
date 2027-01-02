@@ -311,6 +311,20 @@ async def eligible(pool, uid: int) -> bool:
     return not paid
 
 
+async def customer_of_another_shop(pool, uid: int, own_bot_id: int) -> bool:
+    """Человек — покупатель магазина другого владельца в главном боте.
+
+    Такого привёл чужой магазин (services/sales_shop), а не реклама Infragram:
+    если он вышел из разговора с магазином и написал словами, отвечать ему
+    продажей подписки нельзя — он пришёл к продавцу, а не к нам."""
+    from services.sales_points import SHOP_BASE
+    hit = await pool.fetchval(
+        "SELECT 1 FROM bot_sales_dialogs WHERE customer_chat_id=$1 "
+        "AND bot_id >= $2 AND bot_id <> $3 LIMIT 1",
+        int(uid), SHOP_BASE, int(own_bot_id))
+    return bool(hit)
+
+
 def reply_markup(res: dict) -> dict | None:
     """Кнопки под ответом менеджера в главном боте. ЧИСТАЯ."""
     rows = [[{"text": b["text"][:64], "url": b["url"]}] for b in (res.get("pay_buttons") or [])]

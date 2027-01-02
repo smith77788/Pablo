@@ -111,6 +111,12 @@ def test_only_people_who_never_paid_get_the_salesperson(monkeypatch):
     assert not asyncio.run(pa.eligible(_Pool(paid=None), 500))
 
 
+def test_a_customer_of_another_shop_is_left_to_that_shop():
+    # Покупатель чужого магазина в главном боте не получает продажу подписки.
+    assert asyncio.run(pa.customer_of_another_shop(_Pool(paid=1), 500, 10**15 + 6))
+    assert not asyncio.run(pa.customer_of_another_shop(_Pool(paid=None), 500, 10**15 + 6))
+
+
 # ── сторож и отчёт ────────────────────────────────────────────────────────────
 
 def test_watchdog_sees_failing_and_silent_channels():
