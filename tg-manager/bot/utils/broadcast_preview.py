@@ -58,6 +58,20 @@ async def current(callback, callback_data, state) -> dict | None:
     return data
 
 
+async def launch(callback, callback_data, state) -> dict | None:
+    """Как current, но для «Запустить»: черновик запускается один раз.
+
+    Номер занимается сразу после проверки, до любых запросов к базе, так что из
+    двух одновременных нажатий проходит одно (см. claim_launch)."""
+    data = await current(callback, callback_data, state)
+    if data is None:
+        return None
+    if not claim_launch(callback_data.broadcast_id):
+        await callback.answer(ALREADY, show_alert=True)
+        return None
+    return data
+
+
 async def fresh(state, data: dict, step) -> None:
     """Новый черновик: прежние текст, сегмент, кнопки и номер не переносятся."""
     await state.set_state(None)
