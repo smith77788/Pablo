@@ -150,7 +150,6 @@ def test_already_nudged_owners_do_not_starve_the_rest(pool, monkeypatch):
 
 
 def test_nudges_wait_for_daytime_in_kyiv():
-    from datetime import datetime, timezone
     # 00:30 UTC зимой — 02:30 по Киеву: ночь, не пишем.
     assert not trial_nudges.in_send_window(datetime(2027, 1, 2, 0, 30, tzinfo=timezone.utc))
     assert trial_nudges.in_send_window(datetime(2027, 1, 2, 9, 0, tzinfo=timezone.utc))
