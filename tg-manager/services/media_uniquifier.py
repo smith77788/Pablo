@@ -67,7 +67,13 @@ def _uniquify_image(data: bytes) -> bytes:
     w, h = work.size
     left, top = random.randint(0, 2), random.randint(0, 2)
     right, bottom = random.randint(0, 2), random.randint(0, 2)
-    if w - left - right >= 8 and h - top - bottom >= 8 and (left or top or right or bottom):
+    if not (left or top or right or bottom):
+        # Все четыре края выпали нулём (1 из 81), а на ровном цвете джиттер
+        # яркости округляется в те же пиксели: PNG выходил байт в байт
+        # исходным, то есть неуникальным (CI, 02.01.2027). Хоть один пиксель
+        # срезаем всегда.
+        right = 1
+    if w - left - right >= 8 and h - top - bottom >= 8:
         work = work.crop((left, top, w - right, h - bottom))
 
     out = io.BytesIO()
