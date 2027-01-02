@@ -1126,11 +1126,13 @@ class TestBroadcasterOptimizations:
         import logging
 
         _running.clear()
-        _running[666] = MagicMock()
 
         task = MagicMock()
         task.cancelled.return_value = False
         task.exception.return_value = RuntimeError("boom")
+        # Запись снимает только та задача, что в ней записана (живую задачу
+        # той же рассылки завершение старой не стирает — broadcaster.start).
+        _running[666] = task
 
         with patch("services.broadcaster.logger") as mock_log:
             _on_broadcast_done(666, task)

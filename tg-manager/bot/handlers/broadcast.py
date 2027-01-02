@@ -179,7 +179,7 @@ async def cb_confirm(
     pool: asyncpg.Pool,
     http: aiohttp.ClientSession,
 ) -> None:
-    if (data := await bp.current(callback, callback_data, state)) is None:
+    if (data := await bp.launch(callback, callback_data, state)) is None:
         return
     text = data.get("text", "")
     photo_file_id = data.get("photo_file_id")

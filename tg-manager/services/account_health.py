@@ -350,6 +350,7 @@ async def get_sorted_accounts(
                   (a.session_str IS NOT NULL AND a.session_str != '') AS has_session,
                   a.device_model, a.system_version, a.app_version,
                   a.lang_code, a.system_lang_code, a.proxy_id,
+                  a.owner_id, a.cf_relay_url,
                   p.proxy_url, p.geo_country
            FROM tg_accounts a
            LEFT JOIN user_proxies p ON p.id = a.proxy_id AND p.is_active = TRUE
@@ -600,6 +601,7 @@ async def _run_spambot_check_cycle(pool: asyncpg.Pool) -> None:
     accounts = await pool.fetch(
         """SELECT a.id, a.owner_id, a.session_str, a.phone, a.first_name, a.username,
                   a.device_model, a.system_version, a.app_version,
+                  a.lang_code, a.system_lang_code, a.cf_relay_url,
                   a.proxy_id, p.proxy_url, p.geo_country
            FROM tg_accounts a
            LEFT JOIN user_proxies p ON p.id = a.proxy_id AND p.is_active = TRUE
