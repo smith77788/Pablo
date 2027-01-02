@@ -9,6 +9,13 @@ from services import ai_gateway, bg_tasks, mini_app_api as api, persona_voice as
 from services.mini_app_auth import make_token
 from tests.isolated_migrated_pg import migrated_local_dsn
 
+
+@pytest.fixture(autouse=True, params=[False, True])
+def _owner_keeps_dialogs_local(monkeypatch, request):
+    """Private unclassified memory stays local independently of CRM external mode."""
+    monkeypatch.setattr(ai_gateway, "DIALOG_AI_EXTERNAL", request.param)
+
+
 OWNER, OTHER = 953006001, 953006002
 SECRET = "synthetic-persona-memory-key-0600"
 PRIVATE = "SYNTHETIC_PRIVATE_PERSONA_MEMORY_0600"
