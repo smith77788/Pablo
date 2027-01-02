@@ -438,8 +438,9 @@ async def repeat(pool, shop: dict, user: dict) -> dict:
     if not items:
         return {"reply": "Товаров из прошлого заказа сейчас нет в продаже.", "handoff": False, "order_id": None}
     row = await pool.fetchrow(
-        "SELECT contact FROM bot_sales_orders WHERE bot_id=$1 AND customer_chat_id=$2 AND status NOT IN ('new','cancelled') "
-        "ORDER BY created_at DESC LIMIT 1", shop["bot_id"], user["id"])
+        "SELECT contact FROM bot_sales_orders WHERE bot_id=$1 AND customer_chat_id=$2 AND owner_id=$3 "
+        "AND status NOT IN ('new','cancelled') ORDER BY created_at DESC LIMIT 1",
+        shop["bot_id"], user["id"], shop["owner_id"])
     contact = sales_orders._contact(row)
     order = await bsp.open_order_for_dialog(
         pool, shop["owner_id"], shop["bot_id"], shop["persona_id"], user["id"],
