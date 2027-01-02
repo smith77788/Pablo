@@ -319,6 +319,9 @@ def make_app(pool: asyncpg.Pool, bot: Bot, role: str = "all") -> web.Application
     # Картинки постов Instagram агента Infragram (Instagram скачивает их по ссылке).
     from services import platform_instagram
     platform_instagram.add_routes(app, pool)
+    # Инструкции по нишам для поиска, карта сайта и robots.txt (services/guide_pages).
+    from services import guide_pages
+    guide_pages.add_routes(app)
     app.router.add_get("/webhook/deploy", deploy_health)
     app.router.add_post("/webhook/deploy", deploy_webhook)
 
