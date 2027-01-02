@@ -22,6 +22,7 @@ pytestmark = pytest.mark.skipif(
 
 _OWNER = 999_792_001
 _CLIENT = 999_792_002
+_STRANGER = 999_792_003
 
 
 class _Bot:
@@ -75,6 +76,14 @@ def test_followup_report_and_watchdog_on_real_schema(monkeypatch):
                 "INSERT INTO bot_sales_dialogs(bot_id, customer_chat_id, owner_id, persona_id, "
                 "msg_count, last_at) VALUES($1,$2,$3,$4,3, $5)",
                 shop["bot_id"], _CLIENT, _OWNER, boot["persona"], _silent_since(now, hours=50))
+            # Покупатель чужого магазина в главном боте — не наш новичок.
+            from services.sales_points import SHOP_BASE
+            await pool.execute(
+                "INSERT INTO bot_sales_dialogs(bot_id, customer_chat_id, owner_id, msg_count) "
+                "VALUES($1,$2,$3,1)", SHOP_BASE + 999_792, _STRANGER, _OWNER)
+            theirs = await pa.customer_of_another_shop(pool, _STRANGER, shop["bot_id"])
+            ours = await pa.customer_of_another_shop(pool, _CLIENT, shop["bot_id"])
+            await pool.execute("DELETE FROM bot_sales_dialogs WHERE customer_chat_id=$1", _STRANGER)
             first = await pa.followup_sweep(pool, bot, now=now)
             second = await pa.followup_sweep(pool, bot, now=now)
             report = await pa.collect_report(pool, datetime.now(timezone.utc))
@@ -92,9 +101,10 @@ def test_followup_report_and_watchdog_on_real_schema(monkeypatch):
             await pool.execute("DELETE FROM platform_settings WHERE key = ANY($1)",
                                [pa.PERSONA_SETTING, pa.SHOP_SETTING])
             await pool.close()
-        return first, second, report, alerts, bot, found
+        return first, second, report, alerts, bot, found, theirs, ours
 
-    first, second, report, alerts, bot, found = asyncio.run(_go())
+    first, second, report, alerts, bot, found, theirs, ours = asyncio.run(_go())
+    assert theirs and not ours                  # чужого покупателя не трогаем
     assert found and int(found["owner_id"]) == _OWNER
     assert first == 1 and second == 0           # один раз, не два
     chat_id, text, kw = bot.sent[0]
