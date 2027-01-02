@@ -225,9 +225,9 @@ def test_a_copy_on_raw_foreign_or_malformed_targets_is_refused():
         for bad in ([11, 987654321], "11,12", {"a": 1}):
             r = await client.post(f"/api/miniapp/operation/{src}/clone", json={"channel_ids": bad})
             statuses.append(r.status)
-        # Идущая операция по тем же каналам дала бы законный 409 — убираем её.
-        await pool.execute("DELETE FROM operation_queue WHERE id=$1", ids["running"])
-        ok = await client.post(f"/api/miniapp/operation/{src}/clone", json={"channel_ids": [12, 13]})
+        # Копия публикации идёт только по тому же набору каналов (шина:
+        # check_catalog_publish_derivation), поэтому свои id — тот же набор.
+        ok = await client.post(f"/api/miniapp/operation/{src}/clone", json={"channel_ids": [13, 12, 11]})
         res = await ok.json()
         row = await pool.fetchrow("SELECT params, total_items FROM operation_queue WHERE id=$1",
                                   res.get("new_id"))
@@ -237,4 +237,4 @@ def test_a_copy_on_raw_foreign_or_malformed_targets_is_refused():
     assert statuses == [400, 400, 400]
     assert ok == 200 and row
     p = row["params"] if isinstance(row["params"], dict) else json.loads(row["params"])
-    assert p["channel_ids"] == [12, 13] and row["total_items"] == 2
+    assert p["channel_ids"] == [13, 12, 11] and row["total_items"] == 3

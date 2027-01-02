@@ -126,7 +126,7 @@ def test_waiting_dialogs_do_not_starve_new_ones(monkeypatch):
                 "VALUES($1, 1, 'a', $2, now() - interval '2 hours')", old_id, waiting)
             await pool.execute(
                 "INSERT INTO bot_sales_dialogs(bot_id, customer_chat_id, owner_id, persona_id, "
-                "msg_count, last_at) VALUES($1,$2,$3,$4,3, now() - interval '30 hours')",
+                "msg_count, last_at) VALUES($1,$2,$3,$4,3, now() - interval '60 hours')",
                 shop["bot_id"], fresh, _OWNER, boot["persona"])
             sent = await pa.followup_sweep(pool, bot, now=now)
         finally:
