@@ -13,7 +13,7 @@ from services import platform_agent as pa
 
 
 def _quiet(monkeypatch, problems):
-    async def boot(_pool):
+    async def boot(_pool, _bot=None):
         return {"problems": list(problems)}
 
     async def nothing(*a, **k):
@@ -24,8 +24,9 @@ def _quiet(monkeypatch, problems):
     monkeypatch.setattr(pa, "_tell_problems", nothing)
     for name in ("followup_sweep", "maybe_report", "watchdog"):
         monkeypatch.setattr(pa, name, nothing)
-    from services import platform_instagram, referral_offer
+    from services import platform_instagram, platform_sales_exam, referral_offer
     monkeypatch.setattr(platform_instagram, "tick", nothing)
+    monkeypatch.setattr(platform_sales_exam, "maybe_run", nothing)
     monkeypatch.setattr(referral_offer, "run_once", nothing)
 
 
