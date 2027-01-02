@@ -1775,16 +1775,20 @@ async def delete_promo(pool, promo_id: int, owner_id: int) -> bool:
 async def get_or_create_dialog(pool, bot_id: int, customer_chat_id: int,
                                owner_id: int, persona_id: int | None) -> dict:
     r = await pool.fetchrow(
-        "SELECT * FROM bot_sales_dialogs WHERE bot_id=$1 AND customer_chat_id=$2",
-        bot_id, customer_chat_id)
+        "SELECT * FROM bot_sales_dialogs WHERE bot_id=$1 AND customer_chat_id=$2 AND owner_id=$3",
+        bot_id, customer_chat_id, owner_id)
     if r:
         return dict(r)
     r = await pool.fetchrow(
         """INSERT INTO bot_sales_dialogs(bot_id, customer_chat_id, owner_id, persona_id)
            VALUES($1,$2,$3,$4)
            ON CONFLICT (bot_id, customer_chat_id) DO UPDATE SET last_at=now()
+           WHERE bot_sales_dialogs.owner_id=EXCLUDED.owner_id
            RETURNING *""",
         bot_id, customer_chat_id, owner_id, persona_id)
+    if r is None:
+        # Existing foreign key collision: do not read, adopt or modify it.
+        raise PermissionError("Запрошенный диалог недоступен")
     return dict(r)
 
 
@@ -2281,7 +2285,8 @@ async def handle_incoming(pool, bot_id: int, owner_id: int, chat_id: int,
         try:
             waiting = await pool.fetchval(
                 "SELECT handed_off FROM bot_sales_dialogs WHERE bot_id=$1 "
-                "AND customer_chat_id=$2 AND assigned_user_id IS NULL", int(bot_id), int(chat_id))
+                "AND customer_chat_id=$2 AND owner_id=$3 AND assigned_user_id IS NULL",
+                int(bot_id), int(chat_id), int(owner_id))
         except Exception:
             waiting = False
         if waiting:
@@ -2304,7 +2309,7 @@ async def _handle_turn(pool, bot_id: int, owner_id: int, chat_id: int,
     """
     if persona is None:
         persona = await get_persona_for_bot(pool, bot_id)
-    if not persona or not persona.get("is_active"):
+    if not persona or not persona.get("is_active") or persona.get("owner_id") != owner_id:
         return None
     text = (text or "").strip()
     pid = persona["id"]
