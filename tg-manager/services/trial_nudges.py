@@ -49,9 +49,32 @@ SELECT t.owner_id, t.granted_at, t.expires_at,
    AND o.activated_at IS NULL
    AND NOT EXISTS (SELECT 1 FROM payments p WHERE p.user_id = t.owner_id
                     AND p.status = 'confirmed' AND p.confirmed_at >= t.granted_at)
+   -- Уже отправленное напоминание отсекаем ДО LIMIT: раньше его отсекала
+   -- отметка в питоне уже после выборки, и при сотнях триалов первые BATCH
+   -- владельцев (по id) занимали выборку навсегда, а остальные не получали
+   -- ничего. Ключ тот же, что в check_once: trial_nudge:<дата выдачи UTC>:<n>.
+   AND NOT EXISTS (
+        SELECT 1 FROM notification_dedup d
+         WHERE d.user_id = t.owner_id
+           AND d.dedup_key = 'trial_nudge:'
+               || to_char(t.granted_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') || ':'
+               || CASE WHEN t.granted_at <= now() - make_interval(days => $2)
+                       THEN '2' ELSE '1' END)
  ORDER BY t.owner_id
  LIMIT $3
 """
+
+# Напоминание — не срочное: пишем днём по Киеву. Деплой ночью запускает проход
+# сразу на старте, и без окна напоминания уходили в 2–3 часа ночи.
+SEND_FROM_HOUR = 10
+SEND_TO_HOUR = 20
+
+
+def in_send_window(now) -> bool:
+    """Можно ли сейчас писать (10:00–19:59 по Киеву). ЧИСТАЯ."""
+    from zoneinfo import ZoneInfo
+    hour = now.astimezone(ZoneInfo("Europe/Kyiv")).hour
+    return SEND_FROM_HOUR <= hour < SEND_TO_HOUR
 
 
 def days_left(expires_at, now) -> int:
@@ -142,11 +165,15 @@ async def check_once(pool, bot, *, now=None) -> int:
 
 async def run(pool, bot) -> None:
     log.info("trial_nudges: starting")
+    from datetime import datetime, timezone
     while True:
         try:
-            await check_once(pool, bot)
+            if in_send_window(datetime.now(timezone.utc)):
+                await check_once(pool, bot)
         except asyncio.CancelledError:
             raise
         except Exception:
             log.exception("trial_nudges: check failed")
-        await asyncio.sleep(CHECK_EVERY)
+        # Вне окна проверяем чаще, чтобы первый дневной проход не ждал 3 часа.
+        await asyncio.sleep(CHECK_EVERY if in_send_window(datetime.now(timezone.utc))
+                            else 1800)

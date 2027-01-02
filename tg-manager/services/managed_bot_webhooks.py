@@ -47,6 +47,8 @@ from urllib.parse import urlsplit
 import aiohttp
 import asyncpg
 
+from services.platform_bot_transport import is_platform_bot_id
+
 log = logging.getLogger(__name__)
 
 HOOK_PREFIX = "/tgbot/hook/"
@@ -201,6 +203,8 @@ async def register_webhook(
     base_url: str,
 ) -> bool:
     """Поставить вебхук одному боту. True — Telegram принял."""
+    if is_platform_bot_id(bot_id):
+        return False
     # Токен приходит прямо из managed_bots.token, а он хранится зашифрованным:
     # шифротекст в адресе Telegram — это 401. Расшифровываем на входе, чтобы
     # секрет и адрес считались от одного вида токена.
@@ -236,6 +240,8 @@ async def unregister_webhook(
     bot_id: int,
 ) -> bool:
     """Снять вебхук (бот возвращается на опрос). Очередь не выбрасываем."""
+    if is_platform_bot_id(bot_id):
+        return False
     from services import bot_api
     from services.token_vault import decrypt_token
 
@@ -278,6 +284,8 @@ async def sync(pool: asyncpg.Pool, http: aiohttp.ClientSession) -> dict:
         rows = await pool.fetch(
             "SELECT bot_id, token FROM managed_bots WHERE COALESCE(use_webhook,FALSE)")
         for r in rows:
+            if is_platform_bot_id(r["bot_id"]):
+                continue
             if await unregister_webhook(http, r["token"], r["bot_id"]):
                 await _set_mode(pool, r["bot_id"], False)
                 stats["off"] += 1
@@ -288,6 +296,8 @@ async def sync(pool: asyncpg.Pool, http: aiohttp.ClientSession) -> dict:
         """SELECT bot_id, token FROM managed_bots
             WHERE is_active AND COALESCE(use_webhook,FALSE) LIMIT $1""", _SYNC_BATCH)
     for r in live:
+        if is_platform_bot_id(r["bot_id"]):
+            continue
         token = decrypt_token(r["token"] or "")
         try:
             info = (await bot_api._call(http, token, "getWebhookInfo")).get("result") or {}
@@ -319,6 +329,8 @@ async def sync(pool: asyncpg.Pool, http: aiohttp.ClientSession) -> dict:
               AND (webhook_failed_at IS NULL OR webhook_failed_at < now() - $1::interval)
             ORDER BY bot_id LIMIT $2""", _RETRY_AFTER, _SYNC_BATCH)
     for r in todo:
+        if is_platform_bot_id(r["bot_id"]):
+            continue
         # Сначала флаг: опрос этого бота прекращается, и его getUpdates не
         # успеет получить 409 и снять только что поставленный вебхук.
         await _set_mode(pool, r["bot_id"], True)
@@ -354,6 +366,9 @@ def make_webhook_route(pool: asyncpg.Pool, http_getter=None, main_bot=None):
             bot_id = int(request.match_info.get("bot_id", ""))
         except (TypeError, ValueError):
             return _web.Response(status=404, text="not found")
+        if is_platform_bot_id(bot_id, main_bot):
+            # Keep queued updates until the primary transport is repaired.
+            return _web.Response(status=503, text="primary transport reserved")
         # Адрес открыт всему интернету, а проверка секрета стоит запроса в базу
         # и расшифровки токена. Без заголовка нужного вида (наш секрет — 64
         # hex) отказываем сразу; частые промахи с одного адреса — 429 без базы.

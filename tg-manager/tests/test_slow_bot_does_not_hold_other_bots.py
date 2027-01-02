@@ -34,27 +34,29 @@ async def test_launch_returns_at_once_and_fast_bot_is_not_held():
     slow_gate = asyncio.Event()
 
     async def _fake_process(pool, http, bot_id, token, main_bot=None, updates=None):
-        if bot_id == 1:
+        if bot_id == 101:
             await slow_gate.wait()          # «ИИ думает»
         done.append(bot_id)
 
-    bots = [{"bot_id": 1, "token": "t1"}, {"bot_id": 2, "token": "t2"}]
+    # Не 1: MANAGER_BOT_TOKEN тестов — «1:…», а основной бот платформы
+    # управляемыми опросами не берётся (#1528, platform_bot_transport).
+    bots = [{"bot_id": 101, "token": "t1"}, {"bot_id": 102, "token": "t2"}]
     with patch.object(ar, "_process_bot", _fake_process):
         n = ar._launch_polls(None, None, bots)
         assert n == 2
         await asyncio.sleep(0.05)
-        assert done == [2], "быстрый бот обработан, пока медленный занят"
+        assert done == [102], "быстрый бот обработан, пока медленный занят"
 
         # Следующий проход: медленный всё ещё занят — его не трогаем
         # (двойной getUpdates обработал бы пакет дважды), быстрый — снова.
         n2 = ar._launch_polls(None, None, bots)
         assert n2 == 1
         await asyncio.sleep(0.05)
-        assert done == [2, 2]
+        assert done == [102, 102]
 
         slow_gate.set()
         await asyncio.wait_for(asyncio.gather(*list(ar._poll_tasks)), 2)
-    assert sorted(done) == [1, 2, 2]
+    assert sorted(done) == [101, 102, 102]
     assert not ar._poll_tasks and not ar._bot_busy
 
 

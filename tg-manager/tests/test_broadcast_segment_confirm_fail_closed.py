@@ -7,6 +7,15 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 
+@pytest.fixture(autouse=True)
+def _fresh_launch_claims():
+    # Номер черновика занимается при запуске; тесты переиспользуют номера.
+    from bot.utils import broadcast_preview as bp
+    bp._LAUNCHED.clear()
+    yield
+    bp._LAUNCHED.clear()
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("receipt", [
     {"segment_lang": "ru"},
@@ -269,3 +278,38 @@ async def test_delayed_preview_does_not_merge_into_replaced_audience(monkeypatch
     assert await state.get_data() == other
     message.answer.assert_not_awaited()
     await storage.close()
+
+
+@pytest.mark.asyncio
+async def test_double_tap_on_launch_creates_one_broadcast(monkeypatch):
+    """Два одновременных нажатия «Запустить» на одном предпросмотре — одна рассылка.
+
+    aiogram разбирает нажатия параллельно, а черновик в FSM снимается только
+    после запросов к базе; раньше оба нажатия проходили проверку и создавали
+    две рассылки на всю аудиторию."""
+    import asyncio
+    from bot.handlers import broadcast as h
+
+    stored = {"bot_id": 20, "text": "synthetic", "preview_id": 77}
+    state = _state(stored)
+
+    async def slow_bot(*_a, **_k):
+        await asyncio.sleep(0.01)
+        return {"bot_id": 20, "token": "synthetic"}
+
+    create, start = AsyncMock(return_value=45), Mock()
+    monkeypatch.setattr(h.db, "get_bot", slow_bot)
+    monkeypatch.setattr(h.db, "get_audience_count", AsyncMock(return_value=3))
+    monkeypatch.setattr(h.db, "create_broadcast", create)
+    monkeypatch.setattr(h.broadcaster, "start", start)
+    first, second = _callback(), _callback()
+    data = h.BroadcastCb(action="confirm", bot_id=20, broadcast_id=77)
+    await asyncio.gather(h.cb_confirm(first, data, state, None, None),
+                         h.cb_confirm(second, data, state, None, None))
+
+    create.assert_awaited_once()
+    start.assert_called_once()
+    refused = [c for c in (first, second)
+               if c.answer.await_args and c.answer.await_args.kwargs == {"show_alert": True}]
+    assert len(refused) == 1
+    assert refused[0].answer.await_args.args[0] == "Эта рассылка уже запущена."

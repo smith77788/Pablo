@@ -89,7 +89,10 @@ async def heal_broken_bots(pool, http) -> int:
     """
     from services import bot_api
     healed = 0
+    from services.platform_bot_transport import is_platform_bot_id
     for r in await _broken_conflict_bots(pool):
+        if is_platform_bot_id(r["bot_id"]):
+            continue
         token = r.get("token")
         if not token:
             continue

@@ -11,6 +11,7 @@ from services import trial_nudges
 
 DSN = os.getenv("INFRAGRAM_TEST_DSN", "")
 OWNER = 88_200_001
+OTHER = 88_200_000   # id меньше OWNER: стоит раньше в ORDER BY owner_id
 
 
 def test_next_step_is_the_checklists_own():
@@ -46,10 +47,15 @@ def _run(coro):
 
 
 async def _clean(p):
+    for uid in (OWNER, OTHER):
+        await _clean_one(p, uid)
+
+
+async def _clean_one(p, uid):
     for t, col in (("subscription_trials", "owner_id"), ("subscriptions", "user_id"),
                    ("onboarding_progress", "owner_id"), ("onboarding_goals", "owner_id"),
                    ("notification_dedup", "user_id"), ("payments", "user_id")):
-        await p.execute(f"DELETE FROM {t} WHERE {col} = $1", OWNER)
+        await p.execute(f"DELETE FROM {t} WHERE {col} = $1", uid)
 
 
 @pytest.fixture()
@@ -123,3 +129,28 @@ def test_nudges_are_started_with_the_bot():
     from pathlib import Path
     src = (Path(__file__).resolve().parents[1] / "main.py").read_text("utf-8")
     assert "trial_nudges.run, pool, bot" in src
+
+
+def test_already_nudged_owners_do_not_starve_the_rest(pool, monkeypatch):
+    """Прод-разбор 02.01.2027: уже получившие напоминание отсекались в питоне
+    ПОСЛЕ LIMIT, и первые BATCH владельцев занимали выборку навсегда."""
+    out = _sent(pool, monkeypatch)
+    for uid in (OTHER, OWNER):
+        _run(pool.execute(
+            "INSERT INTO subscription_trials(owner_id, granted_at, expires_at, days, "
+            "account_tg_user_ids) VALUES ($1, now() - interval '3 days', "
+            "now() + interval '4 days', 7, '{}')", uid))
+    _run(pool.execute(
+        "INSERT INTO notification_dedup(user_id, dedup_key, last_sent) "
+        "SELECT owner_id, 'trial_nudge:' || to_char(granted_at AT TIME ZONE 'UTC', "
+        "'YYYY-MM-DD') || ':1', now() FROM subscription_trials WHERE owner_id=$1", OTHER))
+    monkeypatch.setattr(trial_nudges, "BATCH", 1)
+    assert _run(trial_nudges.check_once(pool, None)) == 1
+    assert out[-1][0] == OWNER
+
+
+def test_nudges_wait_for_daytime_in_kyiv():
+    # 00:30 UTC зимой — 02:30 по Киеву: ночь, не пишем.
+    assert not trial_nudges.in_send_window(datetime(2027, 1, 2, 0, 30, tzinfo=timezone.utc))
+    assert trial_nudges.in_send_window(datetime(2027, 1, 2, 9, 0, tzinfo=timezone.utc))
+    assert not trial_nudges.in_send_window(datetime(2027, 1, 2, 18, 30, tzinfo=timezone.utc))

@@ -281,23 +281,23 @@
    "task": "ai_gateway.TASK_BACKGROUND",
    "dead": false,
    "why": "",
-   "retired": "Сводка голоса персоны только через локальную модель, внешнему ИИ личные данные не уходят (PR #1215). Отключение разрешил владелец 01.01.2027; замены нет, пока нет локальной модели."
+   "retired": "Вызов ИИ перенесён в consolidate_detailed (PR #1215); с 01.01.2027 по слову владельца «Вернуть ИИ» он снова идёт через шлюз, когда DIALOG_AI_EXTERNAL = True."
   },
   "ai:services/persona_voice.py:consolidate_detailed": {
    "kind": "ai_call",
    "title": "consolidate_detailed",
    "call": "chat",
    "task": "ai_gateway.TASK_BACKGROUND",
-   "dead": true,
-   "why": "local_only"
+   "dead": false,
+   "why": ""
   },
   "ai:services/persona_voice.py:consolidate_peer": {
    "kind": "ai_call",
    "title": "consolidate_peer",
    "call": "chat",
    "task": "ai_gateway.TASK_BACKGROUND",
-   "dead": true,
-   "why": "local_only"
+   "dead": false,
+   "why": ""
   },
   "ai:services/persona_voice.py:pick_best": {
    "kind": "ai_call",
@@ -377,8 +377,7 @@
    "call": "chat",
    "task": "ai_gateway.TASK_BACKGROUND",
    "dead": false,
-   "why": "",
-   "retired": "Автозаполнение настройки продаж внешним ИИ убрано ради приватности исходных материалов (PR #1042). Отключение разрешил владелец 01.01.2027; поля заполняются вручную."
+   "why": ""
   },
   "ai:services/sales_shop.py:from_photo": {
    "kind": "ai_call",

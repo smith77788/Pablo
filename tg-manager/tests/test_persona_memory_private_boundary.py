@@ -9,6 +9,16 @@ from services import ai_gateway, bg_tasks, mini_app_api as api, persona_voice as
 from services.mini_app_auth import make_token
 from tests.isolated_migrated_pg import migrated_local_dsn
 
+
+@pytest.fixture(autouse=True)
+def _owner_keeps_dialogs_local(monkeypatch):
+    """Эти проверки — про режим, где владелец держит диалоги локально
+    (ai_gateway.DIALOG_AI_EXTERNAL = False). С 01.01.2027 по решению владельца
+    он выключен, но режим остаётся и должен работать как раньше."""
+    from services import ai_gateway as _gw
+    monkeypatch.setattr(_gw, "DIALOG_AI_EXTERNAL", False)
+
+
 OWNER, OTHER = 953006001, 953006002
 SECRET = "synthetic-persona-memory-key-0600"
 PRIVATE = "SYNTHETIC_PRIVATE_PERSONA_MEMORY_0600"

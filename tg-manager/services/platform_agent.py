@@ -403,7 +403,17 @@ async def followup_sweep(pool, bot, now: datetime | None = None) -> int:
               AND d.last_at < now() - interval '24 hours'
               AND NOT EXISTS (SELECT 1 FROM payments p WHERE p.user_id=d.customer_chat_id
                                 AND p.status='confirmed')
-            ORDER BY d.last_at LIMIT $2""", int(shop["bot_id"]), FOLLOWUP_BATCH)
+              -- Кому слать уже нечего или ещё рано, отсекаем ДО LIMIT: второй
+              -- шаг отправлен; первый отправлен меньше 72 ч назад. Раньше такие
+              -- диалоги (старейшие первыми) занимали всю выборку, и новые
+              -- собеседники не получали первого сообщения вовсе.
+              AND NOT EXISTS (SELECT 1 FROM platform_followups f
+                               WHERE f.dialog_id=d.id AND f.step >= 2)
+              AND NOT EXISTS (SELECT 1 FROM platform_followups f
+                               WHERE f.dialog_id=d.id
+                                 AND f.sent_at > now() - make_interval(secs => $3))
+            ORDER BY d.last_at LIMIT $2""", int(shop["bot_id"]), FOLLOWUP_BATCH,
+        FOLLOWUP_SECOND_AFTER.total_seconds())
     bot_u = await pacq.main_bot_username()
     sent = 0
     for r in rows:
@@ -741,10 +751,20 @@ async def tick(pool, bot) -> dict:
             log.warning("platform_agent: шаг %s упал", name, exc_info=True)
             out[name] = None
     boot = out.get("bootstrap") or {}
-    if boot.get("problems"):
-        log.info("platform_agent: настройка не закончена: %s", "; ".join(boot["problems"]))
+    problems = "; ".join(boot.get("problems") or [])
+    if problems:
+        # В журнал — только когда причина сменилась: раньше одна и та же строка
+        # шла каждые 10 минут (около 144 в сутки) и прятала остальное.
+        if problems != _LAST_PROBLEMS.get("text"):
+            log.info("platform_agent: настройка не закончена: %s", problems)
         await _tell_problems(pool, bot, boot["problems"])
+    elif _LAST_PROBLEMS.get("text"):
+        log.info("platform_agent: настройка закончена, проблем нет")
+    _LAST_PROBLEMS["text"] = problems
     return out
+
+
+_LAST_PROBLEMS: dict[str, str] = {}
 
 
 async def _tell_problems(pool, bot, problems: list[str]) -> None:

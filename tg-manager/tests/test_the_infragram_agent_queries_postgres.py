@@ -98,3 +98,52 @@ def test_followup_report_and_watchdog_on_real_schema(monkeypatch):
     assert chat_id == _CLIENT and "стоп" in text and kw.get("reply_markup") is not None
     assert "funnel" in report and "posts" in report
     assert isinstance(alerts, int)
+
+
+def test_waiting_dialogs_do_not_starve_new_ones(monkeypatch):
+    """Прод-разбор 02.01.2027: диалоги, которым дожим уже не нужен или ещё рано
+    (второй шаг отправлен, первый — меньше 72 ч назад), отсекались в питоне
+    после LIMIT и, старейшие первыми, занимали всю выборку."""
+    import asyncpg
+
+    from services import platform_agent as pa
+    monkeypatch.setenv("PLATFORM_AGENT", "on")
+    monkeypatch.setenv("ADMIN_IDS", str(_OWNER))
+    monkeypatch.setenv("BOT_USERNAME", "MainBot")
+    monkeypatch.setattr(pa, "FOLLOWUP_BATCH", 1)
+    now = datetime.now(timezone.utc).replace(hour=10, minute=0, second=0, microsecond=0)
+    waiting, fresh = _CLIENT + 10, _CLIENT + 11
+
+    async def _go():
+        pool = await asyncpg.create_pool(DSN, min_size=1, max_size=3)
+        bot = _Bot()
+        try:
+            await pool.execute("DELETE FROM bot_sales_dialogs WHERE owner_id=$1", _OWNER)
+            await pool.execute("DELETE FROM bot_sales_personas WHERE owner_id=$1", _OWNER)
+            await pool.execute("DELETE FROM platform_settings WHERE key = ANY($1)",
+                               [pa.PERSONA_SETTING, pa.SHOP_SETTING])
+            boot = await pa.bootstrap(pool)
+            shop = await pa.main_shop(pool)
+            old_id = await pool.fetchval(
+                "INSERT INTO bot_sales_dialogs(bot_id, customer_chat_id, owner_id, persona_id, "
+                "msg_count, last_at) VALUES($1,$2,$3,$4,3, now() - interval '5 days') RETURNING id",
+                shop["bot_id"], waiting, _OWNER, boot["persona"])
+            await pool.execute(
+                "INSERT INTO platform_followups(dialog_id, step, variant, customer_chat_id, sent_at) "
+                "VALUES($1, 1, 'a', $2, now() - interval '2 hours')", old_id, waiting)
+            await pool.execute(
+                "INSERT INTO bot_sales_dialogs(bot_id, customer_chat_id, owner_id, persona_id, "
+                "msg_count, last_at) VALUES($1,$2,$3,$4,3, now() - interval '30 hours')",
+                shop["bot_id"], fresh, _OWNER, boot["persona"])
+            sent = await pa.followup_sweep(pool, bot, now=now)
+        finally:
+            await pool.execute("DELETE FROM bot_sales_dialogs WHERE owner_id=$1", _OWNER)
+            await pool.execute("DELETE FROM bot_sales_personas WHERE owner_id=$1", _OWNER)
+            await pool.execute("DELETE FROM platform_settings WHERE key = ANY($1)",
+                               [pa.PERSONA_SETTING, pa.SHOP_SETTING])
+            await pool.close()
+        return sent, bot
+
+    sent, bot = asyncio.run(_go())
+    assert sent == 1 and bot.sent[0][0] == fresh
+

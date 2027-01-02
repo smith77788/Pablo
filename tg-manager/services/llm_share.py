@@ -192,7 +192,26 @@ def farm_pace_refusal(providers: list[str], *, now: float | None = None) -> str 
     if now < _FARM_PACE["next"]:
         return REFUSED_FARM_PACE
     _FARM_PACE["next"] = now + gap
+    _FARM_PACE["slot"] = _FARM_PACE["next"]
     return None
+
+
+def farm_pace_giveback(*, now: float | None = None) -> None:
+    """Вернуть занятый шаг, если запрос фермы не дал текста.
+
+    Шаг занимается до проверки лимитов и до обращения к модели. Отказ по доле,
+    модель на паузе или пустой ответ раньше всё равно съедали целый шаг (около
+    9 минут), и за сутки ферма получала меньше текстов, чем позволяла её доля:
+    в проде 31.12–01.01 без текста оставалось 100–138 постов за прогон. Теперь
+    неудача освобождает шаг; следующий запрос — не раньше чем через
+    FARM_PACE_FLOOR_S, чтобы не долбить модель, стоящую на паузе. Шаг, который
+    за это время занял другой запрос, не трогаем."""
+    import time as _time
+    now = _time.monotonic() if now is None else now
+    slot = _FARM_PACE.get("slot")
+    if slot is not None and _FARM_PACE["next"] == slot:
+        _FARM_PACE["next"] = min(slot, now + FARM_PACE_FLOOR_S)
+        _FARM_PACE["slot"] = None
 
 
 REFUSED_FARM_PACE = "запросы фермы к ИИ растянуты на сутки — следующий позже"

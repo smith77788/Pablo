@@ -346,8 +346,11 @@ async def _slot_now(pool, now: datetime) -> int | None:
     from services import platform_agent
     tz = platform_agent._local_tz()
     rows = await pool.fetch(
+        # Неудачная попытка тоже занимает слот: иначе при стойкой ошибке
+        # (токен, адрес картинки) каждый такт сжигал следующий пост, и вся
+        # очередь уходила в failed за полтора часа.
         "SELECT published_at FROM platform_ig_posts WHERE status IN ('published','publishing',"
-        "'uncertain') AND published_at >= now() - interval '1 day'")
+        "'uncertain','failed') AND published_at >= now() - interval '1 day'")
     today = now.astimezone(tz).date()
     hours = set()
     for r in rows:
@@ -428,8 +431,11 @@ async def tick(pool, bot, now: datetime | None = None) -> dict:
     now = now or datetime.now(timezone.utc)
     tz = platform_agent._local_tz()
     rows = await pool.fetch(
+        # Неудачная попытка тоже занимает слот: иначе при стойкой ошибке
+        # (токен, адрес картинки) каждый такт сжигал следующий пост, и вся
+        # очередь уходила в failed за полтора часа.
         "SELECT published_at FROM platform_ig_posts WHERE status IN ('published','publishing',"
-        "'uncertain') AND published_at >= now() - interval '1 day'")
+        "'uncertain','failed') AND published_at >= now() - interval '1 day'")
     today = now.astimezone(tz).date()
     hours = set()
     for r in rows:

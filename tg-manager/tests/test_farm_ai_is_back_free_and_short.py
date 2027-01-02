@@ -154,3 +154,38 @@ def test_an_early_farm_request_waits_without_calling_anyone(monkeypatch):
     # CRM и клиенты шагом фермы не держатся.
     assert _run(ai_gateway.complete("p", system="s"))
     assert calls == ["g1", "g1"]
+
+
+def test_a_failed_farm_request_gives_its_step_back(monkeypatch):
+    """Прод 31.12–01.01: шаг (около 9 минут) занимался до лимитов и до модели,
+    и запрос, не давший текста, всё равно его съедал. Без текста оставалось
+    100–138 постов за прогон. Неудача возвращает шаг; повтор — не раньше пола."""
+    monkeypatch.delenv("LLM_FARM_MIN_GAP_S", raising=False)
+    llm_share._FARM_PACE["next"] = 0.0
+    assert llm_share.farm_pace_refusal(["groq"], now=1000.0) is None
+    llm_share.farm_pace_giveback(now=1001.0)
+    floor = 1001.0 + llm_share.FARM_PACE_FLOOR_S
+    assert llm_share.farm_pace_refusal(["groq"], now=floor - 1) == llm_share.REFUSED_FARM_PACE
+    assert llm_share.farm_pace_refusal(["groq"], now=floor) is None
+    # Удачный запрос шаг не возвращает: следующий ждёт полного шага.
+    assert llm_share.farm_pace_refusal(["groq"], now=floor + 1) == llm_share.REFUSED_FARM_PACE
+    # Повторный возврат того же шага ничего не сдвигает.
+    llm_share.farm_pace_giveback(now=floor + 2)
+    llm_share.farm_pace_giveback(now=floor + 3)
+    assert llm_share.farm_pace_refusal(["groq"], now=floor + 4 + llm_share.FARM_PACE_FLOOR_S) is None
+
+
+def test_gateway_returns_the_step_when_no_model_answers(monkeypatch):
+    pool, calls = _setup(monkeypatch)
+    monkeypatch.delenv("LLM_FARM_MIN_GAP_S", raising=False)
+    monkeypatch.setattr(ai_claude, "enabled", lambda: False)
+    llm_share._FARM_PACE["next"] = 0.0
+    gave_back = []
+    monkeypatch.setattr(llm_share, "farm_pace_giveback", lambda **k: gave_back.append(1))
+
+    async def nobody(*a, **k):
+        return False
+    monkeypatch.setattr(ai_gateway, "_try_openai_compatible", nobody)
+    reply = _run(ai_gateway.chat([{"role": "user", "content": "p"}],
+                                 task=ai_gateway.TASK_BACKGROUND, share=llm_share.FARM))
+    assert not reply.ok and gave_back == [1]

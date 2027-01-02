@@ -53,6 +53,17 @@ def test_png_stays_png():
     assert Image.open(io.BytesIO(out)).format == "PNG"
 
 
+def test_flat_png_differs_even_when_every_random_draw_is_zero(monkeypatch):
+    """CI 02.01.2027: при нулевой обрезке со всех краёв ровный PNG выходил
+    байт в байт исходным — «уникализация» ничего не меняла."""
+    monkeypatch.setattr(mu.random, "randint", lambda a, b: a)
+    monkeypatch.setattr(mu.random, "uniform", lambda a, b: 1.0)
+    src = _png()
+    out = mu.uniquify(src, filename="pic.png")
+    assert out != src
+    assert Image.open(io.BytesIO(out)).format == "PNG"
+
+
 # ── Байтовый путь: mp4 получает free-бокс ────────────────────────────────────
 def test_mp4_gets_free_box():
     # минимальный ISO-BMFF заголовок: size + 'ftyp' + brand

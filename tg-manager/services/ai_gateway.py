@@ -422,6 +422,8 @@ async def chat(messages: list[dict], *, task: str = TASK_CUSTOMER,
         reply.limited = True
         reply.errors.append(f"{LIMIT_MESSAGE}: тариф {info.get('plan')}, "
                             f"{info.get('used')} из {info.get('limit')}")
+        if share == llm_share.FARM:
+            llm_share.farm_pace_giveback()
         return reply
     if task == TASK_CUSTOMER:
         # Собеседник — посторонний человек: ИИ не выполняет команд, не говорит
@@ -449,6 +451,9 @@ async def chat(messages: list[dict], *, task: str = TASK_CUSTOMER,
     except Exception as exc:  # noqa: BLE001 - контракт «никогда не кидает»
         reply.errors.append(f"шлюз: {type(exc).__name__}: {str(exc)[:140]}")
     reply.latency_ms = int((time.monotonic() - started) * 1000)
+    if share == llm_share.FARM and not reply.text:
+        # Неудача фермы не съедает шаг суток (llm_share.farm_pace_giveback).
+        llm_share.farm_pace_giveback()
     await _record(owner_id, task, reply)
     if task == TASK_CUSTOMER:
         from services import ai_watch  # сторож: все модели молчат → тревога админам

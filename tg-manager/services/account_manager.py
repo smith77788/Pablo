@@ -1939,6 +1939,23 @@ def _shared_handle(session_string: str, device: dict | None, *, low_risk: bool,
     return _shared.SharedClient(key, acc_id, _connect, lambda: _built)
 
 
+def _caller_outside_manager() -> str:
+    """Файл и строка первого вызывающего вне этого модуля: кто принёс неполный
+    словарь аккаунта. Без этого предупреждение «почините выборку» не говорило,
+    какую именно из полусотни собственных SELECT-ов чинить."""
+    import sys as _sys
+    f = _sys._getframe(1)
+    here = __file__
+    while f is not None:
+        path = f.f_code.co_filename
+        if path != here and "asyncio" not in path and "contextlib" not in path:
+            parts = path.replace("\\", "/").split("/")
+            short = "/".join(parts[-2:])
+            return f"{short}:{f.f_lineno} {f.f_code.co_name}"
+        f = f.f_back
+    return "вызывающий не найден"
+
+
 def _make_client(session_string: str = "", device: dict | None = None, low_risk: bool = False,
                  _no_pool: bool = False, _force_direct: bool = False,
                  _mutex_managed: bool = False, _no_share: bool = False):
@@ -2024,9 +2041,9 @@ def _make_client(session_string: str = "", device: dict | None = None, low_risk:
         if _filled:
             log.warning(
                 "acc=%s: словарь аккаунта без полей транспорта %s — добрали из "
-                "карты транспорта. Почините выборку: "
+                "карты транспорта. Почините выборку (%s): "
                 "database.db.telethon_accounts_query().",
-                d.get("id"), ", ".join(_filled),
+                d.get("id"), ", ".join(_filled), _caller_outside_manager(),
             )
         _unknown = [k for k in _missing if k not in _filled]
         if _unknown:
@@ -2034,8 +2051,8 @@ def _make_client(session_string: str = "", device: dict | None = None, low_risk:
                 "acc=%s: словарь аккаунта без полей транспорта %s, и в карте "
                 "транспорта аккаунта нет — клиент может пойти НЕ ТЕМ путём, чем "
                 "остальные подсистемы (риск AUTH_KEY_DUPLICATED). Берите поля из "
-                "database.db.telethon_accounts_query().",
-                d.get("id"), ", ".join(_unknown),
+                "database.db.telethon_accounts_query() (%s).",
+                d.get("id"), ", ".join(_unknown), _caller_outside_manager(),
             )
 
     # Определяем прокси (может поднять ProxyIsolationError если политика требует
