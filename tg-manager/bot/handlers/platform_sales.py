@@ -115,6 +115,8 @@ async def answer_newcomer(message: Message, pool=None) -> bool:
         shop = await pa.main_shop(pool)
         if shop is None:
             return False
+        if await pa.customer_of_another_shop(pool, message.from_user.id, shop["bot_id"]):
+            return False
         u = message.from_user
         user = {"id": u.id, "username": u.username, "first_name": u.first_name,
                 "last_name": u.last_name}
