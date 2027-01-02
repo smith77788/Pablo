@@ -37,7 +37,7 @@ def test_followup_report_and_watchdog_on_real_schema(monkeypatch):
 
     from services import platform_agent as pa
     monkeypatch.setenv("PLATFORM_AGENT", "on")
-    monkeypatch.setenv("ADMIN_IDS", str(_OWNER))
+    monkeypatch.setenv("ADMIN_IDS", f"{_OWNER}")
     monkeypatch.setenv("BOT_USERNAME", "MainBot")
     # Полдень по Киеву сегодня: окно дожима открыто.
     now = datetime.now(timezone.utc).replace(hour=10, minute=0, second=0, microsecond=0)
@@ -65,6 +65,13 @@ def test_followup_report_and_watchdog_on_real_schema(monkeypatch):
             first = await pa.followup_sweep(pool, bot, now=now)
             second = await pa.followup_sweep(pool, bot, now=now)
             report = await pa.collect_report(pool, datetime.now(timezone.utc))
+            # Канал платформы ищется у любого из ADMIN_IDS, без @ и без учёта регистра.
+            await pool.execute("DELETE FROM managed_channels WHERE owner_id=$1", _OWNER)
+            await pool.execute(
+                "INSERT INTO managed_channels(owner_id, acc_id, channel_id, title, username) "
+                "VALUES($1, 0, -100999792, 'Инфо', '@Infragram_Info')", _OWNER)
+            found = await pa._admin_channel(pool, _OWNER + 1, "infragram_info")
+            await pool.execute("DELETE FROM managed_channels WHERE owner_id=$1", _OWNER)
             alerts = await pa.watchdog(pool, bot)
         finally:
             await pool.execute("DELETE FROM bot_sales_dialogs WHERE owner_id=$1", _OWNER)
@@ -72,9 +79,10 @@ def test_followup_report_and_watchdog_on_real_schema(monkeypatch):
             await pool.execute("DELETE FROM platform_settings WHERE key = ANY($1)",
                                [pa.PERSONA_SETTING, pa.SHOP_SETTING])
             await pool.close()
-        return first, second, report, alerts, bot
+        return first, second, report, alerts, bot, found
 
-    first, second, report, alerts, bot = asyncio.run(_go())
+    first, second, report, alerts, bot, found = asyncio.run(_go())
+    assert found and int(found["owner_id"]) == _OWNER
     assert first == 1 and second == 0           # один раз, не два
     chat_id, text, kw = bot.sent[0]
     assert chat_id == _CLIENT and "стоп" in text and kw.get("reply_markup") is not None

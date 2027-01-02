@@ -222,11 +222,22 @@ async def disable_main_bot(pool) -> None:
     await db.set_platform_setting(pool, SHOP_SETTING, "")
 
 
+def admin_ids() -> list[int]:
+    from config import env_text
+    return [int(x) for x in (p.strip() for p in env_text("ADMIN_IDS").split(",")) if x.isdigit()]
+
+
 async def _admin_channel(pool, owner: int, username: str) -> dict | None:
+    """Канал платформы среди каналов администраторов: сначала у владельца агента,
+    потом у любого из ADMIN_IDS (канал мог подключить другой администратор).
+    Имя сравнивается без @ и без учёта регистра."""
+    ids = [owner] + [a for a in admin_ids() if a != owner]
     row = await pool.fetchrow(
-        "SELECT channel_id, MAX(title) AS title, MAX(username) AS username FROM managed_channels "
-        "WHERE owner_id=$1 AND lower(username)=lower($2) GROUP BY channel_id LIMIT 1",
-        int(owner), username)
+        "SELECT owner_id, channel_id, MAX(title) AS title, MAX(username) AS username "
+        "FROM managed_channels WHERE owner_id = ANY($1::bigint[]) "
+        "AND lower(ltrim(username, '@')) = lower($2) "
+        "GROUP BY owner_id, channel_id ORDER BY array_position($1::bigint[], owner_id) LIMIT 1",
+        ids, username.lstrip("@"))
     return dict(row) if row else None
 
 
@@ -267,18 +278,20 @@ async def bootstrap(pool) -> dict:
         ch = await _admin_channel(pool, owner, username)
         if not ch:
             out["problems"].append(
-                f"канал @{username} не подключён к Infragram у администратора")
+                f"канал @{username} не подключён к Infragram ни у одного администратора: "
+                f"добавьте его в «Каналы» и сделайте этого бота админом канала")
         else:
-            admin = await channel_admin.get_admin(pool, owner, int(ch["channel_id"]))
+            ch_owner = int(ch["owner_id"])
+            admin = await channel_admin.get_admin(pool, ch_owner, int(ch["channel_id"]))
             if not admin:
                 bot_u = await pacq.main_bot_username()
-                await channel_admin.install(pool, owner, int(ch["channel_id"]), va_payload(bot_u))
+                await channel_admin.install(pool, ch_owner, int(ch["channel_id"]), va_payload(bot_u))
                 log.info("platform_agent: администратор канала @%s установлен", username)
             elif (admin.get("lang") or "") != POSTS_LANG:
                 # Язык постов — решение владельца, а не догадка по профилю канала.
                 await pool.execute("UPDATE va_channel_admin SET lang=$3, updated_at=now() "
                                    "WHERE owner_id=$1 AND channel_id=$2",
-                                   owner, int(ch["channel_id"]), POSTS_LANG)
+                                   ch_owner, int(ch["channel_id"]), POSTS_LANG)
             out["channel"] = username
     return out
 
@@ -552,7 +565,8 @@ async def collect_report(pool, now: datetime) -> dict:
     if owner:
         row = await pool.fetchrow(
             "SELECT count(*) AS count, COALESCE(sum(views), 0) AS views FROM va_channel_posts "
-            "WHERE owner_id=$1 AND published_at >= $2 AND published_at < $3", owner, start, end)
+            "WHERE owner_id = ANY($1::bigint[]) AND published_at >= $2 AND published_at < $3",
+            admin_ids() or [owner], start, end)
         data["posts"] = dict(row) if row else {}
     data["lifecycle"] = await lifecycle(pool, end - timedelta(days=7), end)
     from services import ad_budget
@@ -662,7 +676,7 @@ async def watchdog(pool, bot, now: datetime | None = None) -> int:
         "SELECT a.channel_id, a.fail_streak, a.last_error, a.last_post_at, a.created_at, "
         "a.setup_done, (SELECT MAX(username) FROM managed_channels m WHERE m.owner_id=a.owner_id "
         " AND m.channel_id=a.channel_id) AS username FROM va_channel_admin a "
-        "WHERE a.owner_id=$1 AND a.enabled", owner)
+        "WHERE a.owner_id = ANY($1::bigint[]) AND a.enabled", admin_ids() or [owner])
     alerts += channel_alerts([dict(r) for r in rows], now)
     usage = await pool.fetchrow(
         "SELECT COALESCE(sum(calls),0) AS calls, COALESCE(sum(ok),0) AS ok FROM llm_owner_usage "
