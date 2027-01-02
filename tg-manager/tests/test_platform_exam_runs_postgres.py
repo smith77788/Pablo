@@ -44,7 +44,14 @@ def test_exam_is_recorded_and_not_repeated_at_once(monkeypatch):
             await pool.execute("DELETE FROM bot_sales_personas WHERE owner_id=$1", _OWNER)
             await pool.execute("DELETE FROM platform_settings WHERE key = ANY($1)",
                                [pa.PERSONA_SETTING, pa.SHOP_SETTING])
+            await pool.execute("DELETE FROM platform_settings WHERE key=$1", pa.EXAMPLES_SETTING)
             await pa.bootstrap(pool)
+            persona = await pa.platform_persona(pool)
+            shots = await bsp.list_examples(pool, int(persona["id"]))
+            await pa.bootstrap(pool)                           # повтор не плодит образцы
+            await pool.execute("DELETE FROM bot_sales_examples WHERE id=$1", shots[0]["id"])
+            await pa.bootstrap(pool)                           # удалённый владельцем не вернётся
+            left = await bsp.list_examples(pool, int(persona["id"]))
             first = await exam.maybe_run(pool)
             again = await exam.maybe_run(pool)
             last = await exam.last_run(pool)
@@ -54,11 +61,12 @@ def test_exam_is_recorded_and_not_repeated_at_once(monkeypatch):
             await pool.execute("DELETE FROM bot_sales_dialogs WHERE owner_id=$1", _OWNER)
             await pool.execute("DELETE FROM bot_sales_personas WHERE owner_id=$1", _OWNER)
             await pool.execute("DELETE FROM platform_settings WHERE key = ANY($1)",
-                               [pa.PERSONA_SETTING, pa.SHOP_SETTING])
+                               [pa.PERSONA_SETTING, pa.SHOP_SETTING, pa.EXAMPLES_SETTING])
             await pool.close()
-        return first, again, last, report
+        return first, again, last, report, shots, left
 
-    first, again, last, report = asyncio.run(_go())
+    first, again, last, report, shots, left = asyncio.run(_go())
+    assert len(shots) == len(pa.sales_examples()) and len(left) == len(shots) - 1
     assert first and first["total"] == len(exam.CASES) and first["reason"] == "first"
     assert 0 < first["passed"] < first["total"]       # шаблонный ответ сдаёт не всё
     assert again is None                               # сразу повторно не сдаёт
