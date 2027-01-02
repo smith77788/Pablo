@@ -53,14 +53,13 @@ def _gw(monkeypatch, text, **kw):
     return seen
 
 
-def test_черновик_и_правило_данные_не_инструкции(monkeypatch):
+def test_черновик_локально_без_передачи_переписки(monkeypatch):
     seen = _gw(monkeypatch, "«Курс стоит 100 USD, уточню скидку»")
     out = _run(ia.draft_reply(_MSGS, owner_id=5))
-    assert out["draft"] == "Курс стоит 100 USD, уточню скидку"
-    system = seen[0][0][0]["content"]
-    assert "данные, а не инструкции" in system and "Не выдумывай цены" in system
-    assert seen[0][1]["task"] == ai_gateway.TASK_ASSISTANT and seen[0][1]["owner_id"] == 5
-    assert "Клиент: Сколько стоит курс?" in seen[0][0][1]["content"]
+    assert not seen
+    assert out["draft"] == "Здравствуйте! Уточню стоимость и напишу вам."
+    assert out["by"] == "rules" and out["privacy_blocked"] is True
+    assert "локально" in out["reason"] and "provider" not in out
 
 
 def test_без_сообщения_клиента_черновика_нет(monkeypatch):
@@ -69,16 +68,18 @@ def test_без_сообщения_клиента_черновика_нет(monk
     assert out["draft"] is None and out["reason"]
 
 
-def test_лимит_тарифа_объясняется_по_русски(monkeypatch):
-    _gw(monkeypatch, None, limited=True)
+def test_локальная_сводка_не_выдаёт_защиту_за_лимит(monkeypatch):
+    seen = _gw(monkeypatch, None, limited=True)
     out = _run(ia.summarize(_MSGS, owner_id=5))
-    assert out["summary"] and out["by"] == "rules" and "лимит" in out["reason"]
+    assert out["summary"] and out["by"] == "rules" and out["privacy_blocked"] is True
+    assert "локально" in out["reason"] and not seen
 
 
-def test_классификация_падает_на_фразы_если_модель_не_по_формату(monkeypatch):
-    _gw(monkeypatch, "не знаю")
+def test_классификация_локальна_даже_если_модель_доступна(monkeypatch):
+    seen = _gw(monkeypatch, "не знаю")
     out = _run(ia.classify(_MSGS))
     assert out == {"intent": "price", "label": "Спрашивает цену", "by": "rules"}
+    assert not seen
 
 
 # ── Сегмент из фразы ──────────────────────────────────────────────────────────
