@@ -1,12 +1,11 @@
-"""AI-ассистент через OpenRouter — изолирован по user_id, доступ только к данным пользователя.
+"""Помощник владельца: локальные команды, память и защищённый отказ модели.
 
-READ-инструменты возвращают данные для анализа.
-ACTION-инструменты запрашивают подтверждение у пользователя перед выполнением.
+Приватные вопросы, история, документы и результаты инструментов не передаются
+внешним моделям. Существующие локальные действия не расширяются.
 """
 
 from __future__ import annotations
 import asyncio
-import json
 import logging
 import os
 import re
@@ -24,11 +23,10 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 from bot.callbacks import AiCb, BmCb
 from bot.states import AiChat
 from bot.utils.subscription import require_plan
-from bot.utils.ai_tools import TOOL_DEFINITIONS, run_tool, execute_action
+from bot.utils.ai_tools import execute_action
 from bot.utils.op_helpers import retry_kb, safe_answer, safe_edit, terminal_kb
 
-from services import ai_gateway, ai_memory, llm_gate
-from services.ai_providers import configured_providers
+from services import ai_memory
 from services.logger import log_exc_swallow
 
 # Регулярное выражение для тега [MEMORY: заголовок | тело]
@@ -37,58 +35,24 @@ _MEMORY_TAG_RE = re.compile(
     re.DOTALL,
 )
 
-from bot.utils.owner_error import owner_error  # noqa: E402
-from bot.utils.op_helpers import cancel_kb
 
 router = Router()
 log = logging.getLogger(__name__)
 
-_SYSTEM_PROMPT = (
-    "Ты AI-ассистент платформы Infragram OS — корпоративной системы управления Telegram-инфраструктурой.\n"
-    "Ты можешь АНАЛИЗИРОВАТЬ данные пользователя И РЕАЛЬНО ВЫПОЛНЯТЬ задачи управления.\n\n"
-    "ВОЗМОЖНОСТИ (инструменты):\n"
-    "READ — данные:\n"
-    "- get_my_bots: список ботов + статистика\n"
-    "- get_bot_details: детали конкретного бота\n"
-    "- get_network_stats: сводная статистика сети\n"
-    "- get_audience_activity: сегментация аудитории (hot/warm/cold/lost)\n"
-    "- get_growth_trend: динамика роста за N дней\n"
-    "- get_seo_recommendations: SEO-оценка бота\n"
-    "- get_my_accounts: список Telegram-аккаунтов\n"
-    "- get_my_channels: список каналов из кэша\n"
-    "- get_broadcast_history: история рассылок\n\n"
-    "ACTION — действия (требуют подтверждения пользователя):\n"
-    "- create_channel: СОЗДАТЬ канал в Telegram через подключённый аккаунт\n"
-    "- create_group: СОЗДАТЬ группу/супергруппу в Telegram\n"
-    "- create_bot: СОЗДАТЬ бота через BotFather\n"
-    "- bulk_create_channels: МАССОВОЕ создание каналов (3-50 шт) с умными задержками — ставится в очередь\n"
-    "- post_to_channel: опубликовать пост в канал\n"
-    "- launch_broadcast: запустить рассылку боту сейчас\n"
-    "- schedule_broadcast: запланировать рассылку на через N минут\n"
-    "- update_bot_profile: обновить имя/описание бота\n\n"
-    "КОГДА ЧТО ИСПОЛЬЗОВАТЬ:\n"
-    "- create_channel — для ОДНОГО канала\n"
-    "- create_group — для ОДНОЙ группы\n"
-    "- create_bot — для ОДНОГО бота\n"
-    "- bulk_create_channels — когда пользователь просит СОЗДАТЬ НЕСКОЛЬКО каналов (3+)\n\n"
-    "ПРОТОКОЛ ДЕЙСТВИЙ:\n"
-    "1. Когда пользователь просит создать канал/группу/бота/сеть присутствия — используй соответствующий инструмент\n"
-    "2. Для массового создания (>2 объектов) — используй bulk_create_channels\n"
-    "3. Действие НЕ выполнится сразу — пользователь подтвердит его\n"
-    "4. После подготовки действия — сообщи что подготовлено и ждёт подтверждения\n"
-    "5. НЕ ГОВОРИ что не можешь создать присутствие — ты УМЕЕШЬ создавать каналы, группы и ботов\n\n"
-    "ПАМЯТЬ:\n"
-    "Если в ходе диалога ты обнаруживаешь важную информацию о пользователе, его бизнесе,\n"
-    "предпочтениях или целях — которую стоит запомнить для будущих сессий — добавь в конец ответа тег:\n"
-    "[MEMORY: заголовок | подробное описание для сохранения]\n"
-    "Пример: [MEMORY: Основной продукт | Пользователь продаёт курсы по Python, целевая аудитория — новички]\n"
-    "Используй этот тег только для действительно важной информации. Можно добавить один тег за ответ.\n\n"
-    "ВАЖНО:\n"
-    "- Отвечай только на русском языке\n"
-    "- Давай конкретные советы с числами\n"
-    "- Всегда предлагай реальные действия, а не только рекомендации\n"
-    "- Доступ только к данным текущего пользователя"
+_PRIVATE_MODEL_UNAVAILABLE = (
+    "🔒 <b>Локальная модель недоступна</b>\n\n"
+    "Внешняя передача вопросов, истории, документов и данных инструментов запрещена. "
+    "Память и ручное управление остаются доступны."
 )
+
+
+def _private_assistant_kb():
+    kb = InlineKeyboardBuilder()
+    kb.button(text="📚 Память", callback_data=AiCb(action="memory"))
+    kb.button(text="❌ Выйти из чата", callback_data=AiCb(action="stop"))
+    kb.adjust(1)
+    return kb.as_markup()
+
 
 _MAX_TURNS = 100
 
@@ -257,22 +221,6 @@ def _get_positive_int_env(name: str, default: int) -> int:
 
 _MAX_FILE_BYTES = _get_positive_int_env("AI_FILE_MAX_BYTES", _DEFAULT_MAX_FILE_BYTES)
 _MAX_FILE_CHARS = _get_positive_int_env("AI_FILE_MAX_CHARS", _DEFAULT_MAX_FILE_CHARS)
-
-
-def _openai_tools() -> list:
-    result = []
-    for t in TOOL_DEFINITIONS:
-        result.append(
-            {
-                "type": "function",
-                "function": {
-                    "name": t["name"],
-                    "description": t["description"],
-                    "parameters": t["input_schema"],
-                },
-            }
-        )
-    return result
 
 
 def _truncate_file_text(text: str) -> str:
@@ -508,216 +456,13 @@ async def _call_ai_providers(
     pool: asyncpg.Pool,
     user_id: int,
     http: aiohttp.ClientSession | None = None,
-) -> str | dict:
-    """OpenAI-compatible provider failover with Infragram memory context."""
-    providers = configured_providers()
-    if not providers:
-        return (
-            "⚠️ <b>AI-ассистент не настроен</b>\n\n"
-            "Добавьте хотя бы один ключ: <code>OPENROUTER_API_KEY</code>, "
-            "<code>GROQ_API_KEY</code> или <code>GEMINI_API_KEY</code>."
-        )
+) -> dict:
+    """Owner inputs/tool outputs are unclassified private data. No verified local model.
 
-    try:
-        from openai import AsyncOpenAI
-    except ImportError:
-        return "⚠️ Библиотека openai не установлена."
-
-    # Тот же дневной потолок по тарифу, что и у остальных вызовов ИИ (ai_gateway).
-    allowed, lim = await ai_gateway.check_limit(user_id, ai_gateway.TASK_ASSISTANT, pool=pool)
-    if not allowed:
-        return (
-            "⚠️ <b>Дневной лимит ИИ исчерпан</b>\n\n"
-            f"Тариф «{escape(ai_gateway.plan_label(str(lim.get('plan') or '')))}»: "
-            f"{lim.get('used')} из {lim.get('limit')} обращений сегодня. "
-            "Лимит обновится завтра, а на старшем тарифе он выше."
-        )
-
-    memory_context = ""
-    try:
-        last_user_message = next(
-            (
-                m.get("content", "")
-                for m in reversed(messages)
-                if m.get("role") == "user"
-            ),
-            "",
-        )
-        memory_context = ai_memory.format_for_prompt(
-            await ai_memory.search(pool, user_id, str(last_user_message), limit=8)
-        )
-    except Exception:
-        log_exc_swallow(log, "Не удалось загрузить память AI")
-
-    base_messages = [{"role": "system", "content": _SYSTEM_PROMPT}]
-    if memory_context:
-        base_messages.append({"role": "system", "content": memory_context})
-    base_messages.extend(list(messages))
-
-    tools = _openai_tools()
-    # Порядок моделей — как у всего ИИ (ai_gateway.order_candidates): для
-    # помощника платные и не «:free» впереди бесплатных.
-    ordered = ai_gateway.order_candidates(providers, ai_gateway.TASK_ASSISTANT)
-    primary_label = f"{ordered[0][0].name}/{ordered[0][1]}" if ordered else ""
-    attempts = [
-        (provider, model, max_tokens, use_tools)
-        for use_tools in (True, False)
-        for max_tokens in (1500, 600)
-        for provider, model in ordered
-    ]
-    seen: set[tuple[str, str, int, bool]] = set()
-
-    for provider, model, max_tokens, use_tools in attempts:
-        attempt_key = (provider.name, model, max_tokens, use_tools)
-        if attempt_key in seen:
-            continue
-        seen.add(attempt_key)
-        # Модель на паузе по лимиту (llm_gate) не дёргаем: повтор только жжёт квоту.
-        if await llm_gate.blocked_until(provider.name, model):
-            continue
-        client = AsyncOpenAI(
-            api_key=provider.api_key,
-            base_url=provider.base_url,
-            timeout=25.0,
-        )
-        current_messages = list(base_messages)
-        try:
-            pending_action_data = None
-            for _ in range(8):
-                completion_kwargs = {
-                    "model": model,
-                    "messages": current_messages,
-                    "max_tokens": max_tokens,
-                }
-                if use_tools:
-                    completion_kwargs["tools"] = tools
-                    completion_kwargs["tool_choice"] = "auto"
-                response = await client.chat.completions.create(**completion_kwargs)
-                usage = getattr(response, "usage", None)
-                await ai_gateway.record_usage(
-                    user_id, ai_gateway.TASK_ASSISTANT, ok=True,
-                    input_tokens=int(getattr(usage, "prompt_tokens", 0) or 0),
-                    output_tokens=int(getattr(usage, "completion_tokens", 0) or 0))
-                await llm_gate.note_ok(provider.name, model)
-                choice = response.choices[0]
-                msg = choice.message
-
-                if choice.finish_reason == "tool_calls" and msg.tool_calls:
-                    assistant_msg: dict = {
-                        "role": "assistant",
-                        "content": msg.content or "",
-                        "tool_calls": [
-                            {
-                                "id": tc.id,
-                                "type": "function",
-                                "function": {
-                                    "name": tc.function.name,
-                                    "arguments": tc.function.arguments,
-                                },
-                            }
-                            for tc in msg.tool_calls
-                        ],
-                    }
-                    current_messages.append(assistant_msg)
-
-                    for tc in msg.tool_calls:
-                        try:
-                            args = json.loads(tc.function.arguments)
-                        except Exception:
-                            args = {}
-                        result_text = await run_tool(
-                            tc.function.name, args, pool, user_id, http
-                        )
-
-                        try:
-                            parsed = json.loads(result_text)
-                            if isinstance(parsed, dict) and "pending_action" in parsed:
-                                pending_action_data = parsed
-                                result_text = json.dumps(
-                                    {
-                                        "status": "pending_confirmation",
-                                        "message": f"Действие «{parsed['pending_action']}» ждёт подтверждения пользователя.",
-                                        "preview": parsed.get("preview", ""),
-                                    },
-                                    ensure_ascii=False,
-                                )
-                        except Exception:
-                            log_exc_swallow(log, "Не удалось распарсить tool JSON")
-
-                        current_messages.append(
-                            {
-                                "role": "tool",
-                                "tool_call_id": tc.id,
-                                "content": result_text,
-                            }
-                        )
-                    continue
-
-                ai_reply = msg.content or "Нет ответа."
-                label = f"{provider.name}/{model}"
-                suffix = f"\n\n<i>Модель: {label}</i>" if label != primary_label else ""
-                if not use_tools:
-                    suffix += "\n<i>Режим: без инструментов</i>"
-                full_reply = ai_reply + suffix
-                if pending_action_data:
-                    return {
-                        "__pending__": True,
-                        "action_data": pending_action_data,
-                        "ai_message": full_reply,
-                    }
-                return full_reply
-
-            return "Превышен лимит итераций инструментов."
-
-        except Exception as e:
-            if not await llm_gate.note_limit(provider.name, model, e):
-                await llm_gate.note_call(provider.name, ok=False)
-            await ai_gateway.record_usage(user_id, ai_gateway.TASK_ASSISTANT, ok=False)
-            err_str = str(e).lower()
-            should_retry = any(
-                x in err_str
-                for x in (
-                    "rate",
-                    "limit",
-                    "429",
-                    "quota",
-                    "overloaded",
-                    "timeout",
-                    "model_not_found",
-                    "not found",
-                    "404",
-                    "invalid model",
-                    "402",
-                    "credits",
-                    "payment",
-                    "billing",
-                    "insufficient",
-                    "tool",
-                )
-            )
-            if should_retry:
-                log.warning(
-                    "AI provider %s model %s failed (%s), trying next",
-                    provider.name,
-                    model,
-                    type(e).__name__,
-                )
-                await asyncio.sleep(
-                    1.5 if "429" in err_str or "rate" in err_str else 0.4
-                )
-                continue
-            log.exception("AI provider %s model %s error: %s", provider.name, model, e)
-            return (
-                f"⚠️ Ошибка AI-ассистента ({provider.name}/{model}): "
-                f"{owner_error(e)}"
-            )
-
-    return (
-        "⚠️ <b>AI-ассистент временно недоступен</b>\n\n"
-        "Все настроенные модели не ответили. Проверьте ключи и доступность "
-        "<code>OPENROUTER_API_KEY</code>, <code>GROQ_API_KEY</code>, "
-        "<code>GEMINI_API_KEY</code>."
-    )
+    Refuse before provider discovery, quota bookkeeping, memory read, or tool calls.
+    No fallback or prompt construction; this receipt is not a model reply.
+    """
+    return {"__privacy_blocked__": True}
 
 
 async def _parse_and_save_memory(
@@ -759,7 +504,7 @@ async def _process_ai_turn(
     thinking_text: str = "🤖 <i>Разбираюсь...</i>",
 ) -> None:
     data = await state.get_data()
-    messages: list = data.get("messages", [])
+    messages: list = list(data.get("messages", []))
     turns: int = data.get("turns", 0)
 
     if turns >= _MAX_TURNS:
@@ -807,6 +552,11 @@ async def _process_ai_turn(
                     reply_markup=kb.as_markup(),
                 )
             return
+
+    if isinstance(reply, dict) and reply.get("__privacy_blocked__") is True:
+        await _edit_or_answer_long(thinking, message, _PRIVATE_MODEL_UNAVAILABLE,
+                                   reply_markup=_private_assistant_kb())
+        return
 
     if isinstance(reply, dict) and reply.get("__pending__"):
         # AI wants to perform an action.
@@ -949,7 +699,7 @@ async def cmd_ai(message: Message) -> None:
     kb.adjust(1)
     await message.answer(
         "🤖 <b>ИИ Помощник</b>\n\n"
-        "Нейросетевой ассистент для создания контента и управления ботами.\n\n"
+        "Локальная модель пока недоступна. Существующие локальные команды и память доступны.\n\n"
         "Находится в: <b>Настройки → 🤖 ИИ Помощник</b>",
         reply_markup=kb.as_markup(),
         parse_mode="HTML",
@@ -1048,10 +798,7 @@ async def cb_ai_start(
     kb.button(text="❌ Выйти из чата", callback_data=AiCb(action="stop"))
     kb.adjust(3)
     await callback.message.edit_text(
-        "🤖 <b>AI-ассистент запущен</b>\n\n"
-        "Задайте вопрос или поставьте задачу. Я могу анализировать данные ваших ботов, "
-        "читать файлы, запускать рассылки, обновлять профили и публиковать посты в каналы.\n\n"
-        "⚠️ Любое действие потребует вашего подтверждения.",
+        _PRIVATE_MODEL_UNAVAILABLE,
         parse_mode="HTML",
         reply_markup=kb.as_markup(),
     )
@@ -1255,7 +1002,7 @@ async def cb_ai_memory(
         kb.adjust(1)
         text = "\n".join(lines)
     else:
-        text = "📚 <b>Память пустая</b>\n\nAI-ассистент будет сохранять важные сведения о вас здесь."
+        text = "📚 <b>Память пустая</b>\n\nДобавьте сведения вручную командой /remember. Автоматическое извлечение ожидает локальной модели."
 
     kb.button(text="◀️ Назад в чат", callback_data=AiCb(action="start"))
     await callback.message.edit_text(
@@ -1313,7 +1060,7 @@ async def cb_ai_memory_delete(
         kb.adjust(1)
         text = "\n".join(lines)
     else:
-        text = "📚 <b>Память пустая</b>\n\nAI-ассистент будет сохранять важные сведения о вас здесь."
+        text = "📚 <b>Память пустая</b>\n\nДобавьте сведения вручную командой /remember. Автоматическое извлечение ожидает локальной модели."
 
     kb.button(text="◀️ Назад в чат", callback_data=AiCb(action="start"))
     await callback.message.edit_text(
@@ -1360,6 +1107,10 @@ async def cb_ai_retry(
             reply_markup=kb_to.as_markup(),
         )
         return
+    if isinstance(reply, dict) and reply.get("__privacy_blocked__") is True:
+        await _edit_or_answer_long(callback.message, callback.message, _PRIVATE_MODEL_UNAVAILABLE,
+                                   reply_markup=_private_assistant_kb())
+        return
     if isinstance(reply, str):
         str_reply = reply
     else:
@@ -1395,34 +1146,6 @@ async def msg_ai_document(
     pool: asyncpg.Pool,
     http: aiohttp.ClientSession,
 ) -> None:
-    try:
-        file_name, file_text = await _read_attached_document(message)
-    except ValueError as exc:
-        await message.answer(
-            "📎 <b>Не могу прочитать этот файл</b>\n\n"
-            f"{owner_error(exc)}\n\n"
-            f"Можно отправить: <code>{_SUPPORTED_FILE_HINT}</code>",
-            parse_mode="HTML",
-            reply_markup=cancel_kb(),
-        )
-        return
-    except Exception:
-        log.exception("Failed to read AI document")
-        await message.answer(
-            "📎 <b>Не получилось прочитать файл</b>\n\n"
-            "Попробуйте отправить его еще раз или сохраните текст в формате TXT/MD.",
-            parse_mode="HTML",
-            reply_markup=cancel_kb(),
-        )
-        return
-
-    prompt = _build_file_prompt(file_name, file_text, message.caption)
-    safe_name = escape(file_name)
-    await _process_ai_turn(
-        message,
-        state,
-        pool,
-        http,
-        prompt,
-        thinking_text=f"📎 <i>Читаю файл {safe_name}...</i>",
-    )
+    # No local model is available; do not even download or parse the attachment.
+    await message.answer(_PRIVATE_MODEL_UNAVAILABLE, parse_mode="HTML",
+                         reply_markup=_private_assistant_kb())
