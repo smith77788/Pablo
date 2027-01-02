@@ -19,12 +19,10 @@ FORM = {"persona_name": "Тест", "bio": PRIVATE, "message": PRIVATE,
         "ai_provider": "anthropic", "ai_model": "remote-model"}
 
 
-@pytest.fixture(autouse=True)
-def _private_contour(monkeypatch):
-    """Эти тесты — про закрытый контур: владелец не пускал переписку во внешние модели.
-    Открытый путь (решение King 28.12 «Открыть и их») проверяет
-    tests/test_persona_and_price_read_with_the_model.py."""
-    monkeypatch.setattr(ai_gateway, "DIALOG_AI_EXTERNAL", False)
+@pytest.fixture(autouse=True, params=[False, True], ids=["external_closed", "external_open"])
+def _private_contour(monkeypatch, request):
+    """Raw private material is local-only regardless of general CRM permission."""
+    monkeypatch.setattr(ai_gateway, "DIALOG_AI_EXTERNAL", request.param)
 
 
 def _ready(mode):

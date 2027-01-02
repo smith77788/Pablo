@@ -1,12 +1,6 @@
-"""Голос персоны, судья лучшего ответа и разбор прайса читают моделью — решение King.
+"""Проверки локальной границы личного материала и отдельного решения CRM.
 
-28.12.2026 King на вопрос «превью голоса персоны, выбор лучшего варианта ответа и
-импорт прайса по фото пока закрыты от внешнего ИИ. Открыть и их?» ответил
-«Открыть и их». Решение одно на весь продукт — ai_gateway.DIALOG_AI_EXTERNAL
-(как для CRM, бота-продавца, разбора продаж и памяти). Здесь проверяется
-открытый путь; закрытый (флаг выключен) — в test_persona_preview_private_boundary
-и test_sales_shop_private_import.
-
+Глобальное разрешение CRM не разрешает передачу необработанной памяти персоны.
 Все данные синтетические.
 """
 from __future__ import annotations
@@ -31,7 +25,8 @@ def _owner_opened(monkeypatch):
 
 # ── судья лучшего ответа ────────────────────────────────────────────────────
 
-async def test_judge_reads_persona_and_dialog_with_the_model(monkeypatch):
+async def test_judge_reads_persona_and_dialog_only_with_local_model(monkeypatch):
+    monkeypatch.setattr(ai_gateway, "local_model_available", lambda: True)
     seen = []
 
     async def chat(messages, **kw):
@@ -45,14 +40,18 @@ async def test_judge_reads_persona_and_dialog_with_the_model(monkeypatch):
     assert best == "ну да, медовик есть" and info["by"] == "judge" and info["why"] == "живее и в образе"
     assert len(seen) == 1
     messages, kw = seen[0]
-    assert kw["local_only"] is False and kw["owner_id"] == OWNER
+    assert kw["local_only"] is True and kw["owner_id"] == OWNER
     assert "Аня, кондитер" in messages[1]["content"] and "медовик есть?" in messages[1]["content"]
 
 
 async def test_judge_falls_back_to_rules_when_the_model_is_silent(monkeypatch):
-    monkeypatch.setattr(ai_gateway, "chat", AsyncMock(return_value=ai_gateway.AiReply(text="")))
+    monkeypatch.setattr(ai_gateway, "local_model_available", lambda: True)
+    chat = AsyncMock(return_value=ai_gateway.AiReply(text=""))
+    monkeypatch.setattr(ai_gateway, "chat", chat)
     best, info = await pv.pick_best(["Отличный вопрос! Рада помочь!", "ну да"], None, use_judge=True)
     assert info["by"] == "rules" and best in {"Отличный вопрос! Рада помочь!", "ну да"}
+    chat.assert_awaited_once()
+    assert chat.await_args.kwargs["local_only"] is True
 
 
 async def test_judge_stays_closed_when_the_owner_closes_it(monkeypatch):
@@ -184,11 +183,10 @@ async def test_bot_does_not_offer_photo_when_closed(monkeypatch):
 
 # ── превью голоса персоны ───────────────────────────────────────────────────
 
-def test_persona_preview_follows_the_owner_decision():
+def test_persona_preview_keeps_private_boundary():
     from tests.miniapp_source import api_function
     body = api_function("persona_preview")
     assert "if not _pv.private_model_ready():" in body
-    assert "private = not ai_gateway.DIALOG_AI_EXTERNAL" in body
+    assert "private = True" in body
     assert "_persona_fields(body, local_only=private)" in body and "local_only=private," in body
-    assert "local_only=True" not in body
-    assert pv.private_model_ready() is True
+    assert pv.private_model_ready() is False
