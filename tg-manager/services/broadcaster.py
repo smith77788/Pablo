@@ -988,7 +988,10 @@ async def run(
 
 def _on_broadcast_done(broadcast_id: int, task: asyncio.Task) -> None:
     """Log unhandled exceptions from broadcast tasks so they aren't silently swallowed."""
-    _running.pop(broadcast_id, None)
+    # Снимаем только СВОЮ запись: иначе завершение старой задачи стирало бы
+    # из _running живую задачу той же рассылки, и is_running врал бы «не идёт».
+    if _running.get(broadcast_id) is task:
+        _running.pop(broadcast_id, None)
     exc = task.exception() if not task.cancelled() else None
     if exc:
         logger.error(
@@ -1014,7 +1017,21 @@ def start(
     *,
     schedule_creator_id: int | None = None,
     op_id: int | None = None,
-) -> None:
+) -> bool:
+    """Запустить задачу рассылки. False — эта рассылка уже идёт в процессе.
+
+    После рестарта рассылку поднимают двое: `resume_interrupted` и исполнитель
+    её операции в очереди. Вторая задача на ту же рассылку гоняла бы тот же
+    список параллельно с первой, и часть подписчиков получала бы сообщение
+    дважды (журнал доставки пишется после отправки). Поэтому живую задачу не
+    подменяем, а второй запуск ничего не делает.
+    """
+    if is_running(broadcast_id):
+        logger.warning(
+            "broadcaster.start: рассылка %s уже идёт — второй запуск пропущен",
+            broadcast_id,
+        )
+        return False
     task = asyncio.create_task(
         run(
             pool,
@@ -1035,6 +1052,7 @@ def start(
     )
     _running[broadcast_id] = task
     task.add_done_callback(lambda t: _on_broadcast_done(broadcast_id, t))
+    return True
 
 
 async def resume_interrupted(

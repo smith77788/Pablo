@@ -189,6 +189,10 @@ async def cb_confirm(
     ok, segment_user_ids = bs.targets(data)
     if not ok:
         return await callback.answer(bs.LOST, show_alert=True)
+    # Занимаем черновик до первого await: второе нажатие того же «Запустить»
+    # больше не создаёт вторую рассылку (см. bp.claim_launch).
+    if not bp.claim_launch(callback_data.broadcast_id):
+        return await callback.answer(bp.ALREADY, show_alert=True)
 
     row = await db.get_bot(pool, callback_data.bot_id, callback.from_user.id)
     if not row:

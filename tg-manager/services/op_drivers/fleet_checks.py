@@ -203,7 +203,7 @@ async def _exec_check_accounts_health(
     _HC_COLS = """
         SELECT a.id, a.owner_id, a.health_state_revision, a.session_str, a.first_name, a.phone, a.username,
                a.device_model, a.system_version, a.app_version,
-               a.lang_code, a.system_lang_code,
+               a.lang_code, a.system_lang_code, a.cf_relay_url,
                a.proxy_id, p.proxy_url, p.geo_country
         FROM tg_accounts a
         LEFT JOIN user_proxies p ON p.id=a.proxy_id AND p.is_active=TRUE
@@ -214,7 +214,7 @@ async def _exec_check_accounts_health(
     # «Нет аккаунтов» (было: _safe_fetch глушил UndefinedColumnError → [] → failed).
     _HC_MIN = """
         SELECT a.id, a.owner_id, a.health_state_revision, a.session_str, a.first_name, a.phone, a.username,
-               p.proxy_url
+               a.cf_relay_url, a.proxy_id, p.proxy_url
         FROM tg_accounts a
         LEFT JOIN user_proxies p ON p.id=a.proxy_id AND p.is_active=TRUE
     """
@@ -829,9 +829,9 @@ async def _exec_check_owned_restrictions(
     # не всё видит, и проверка добавляла бы ему следа.
     acc_rows = await _w._safe_fetch(
         pool,
-        f"""SELECT a.id, a.session_str, a.first_name, a.phone, a.username,
+        f"""SELECT a.id, a.owner_id, a.session_str, a.first_name, a.phone, a.username,
                   a.device_model, a.system_version, a.app_version,
-                  a.lang_code, a.system_lang_code,
+                  a.lang_code, a.system_lang_code, a.cf_relay_url,
                   a.proxy_id, p.proxy_url, p.geo_country
            FROM tg_accounts a
            LEFT JOIN user_proxies p ON p.id=a.proxy_id AND p.is_active=TRUE
