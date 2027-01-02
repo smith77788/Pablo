@@ -188,3 +188,8 @@ def test_advice_leads_with_the_weakest_step_of_the_week():
     assert text.startswith("Самый слабый шаг недели — «пришли → взяли пробный период» (10%)")
     lines = "\n".join(pa.render_lifecycle(data["lifecycle"]))
     assert "пришли → взяли пробный период: 50 → 5 (10%)" in lines
+
+
+def test_admin_ids_are_read_in_order(monkeypatch):
+    monkeypatch.setenv("ADMIN_IDS", "5, x, 9 ,")
+    assert pa.admin_ids() == [5, 9]

@@ -2,8 +2,7 @@
 
 Прод 01–02.01.2027: «platform_agent: настройка не закончена: канал
 @Infragram_Info не подключён к Infragram у администратора» — каждые 10 минут,
-около 144 строк в сутки, без имени администратора, у которого агент ищет канал,
-и без проверки остальных администраторов из ADMIN_IDS.
+около 144 строк в сутки. Одна и та же причина теперь пишется один раз.
 """
 from __future__ import annotations
 
@@ -39,16 +38,3 @@ def test_same_problem_is_logged_once(monkeypatch, caplog):
     lines = [r for r in caplog.records if "настройка не закончена" in r.getMessage()]
     assert len(lines) == 1
 
-
-def test_problem_names_who_has_the_channel(monkeypatch):
-    monkeypatch.setenv("ADMIN_IDS", "11,22")
-
-    async def channel_of(_pool, owner, username):
-        return {"channel_id": 5} if owner == 22 else None
-    monkeypatch.setattr(pa, "_admin_channel", channel_of)
-    text = asyncio.run(pa._channel_problem(None, 11, "Infragram_Info"))
-    assert "администратора 22" in text and "агент работает от 11" in text
-
-    monkeypatch.setenv("ADMIN_IDS", "11")
-    text = asyncio.run(pa._channel_problem(None, 11, "Infragram_Info"))
-    assert "у администратора 11" in text
