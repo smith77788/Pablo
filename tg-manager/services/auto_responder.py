@@ -966,8 +966,9 @@ def _launch_polls(pool, http, bots, main_bot=None) -> int:
     if not _poll_allowed():
         return 0
     n = 0
+    from services.platform_bot_transport import is_platform_bot_id
     for b in bots or ():
-        if b["bot_id"] in _bot_busy:
+        if is_platform_bot_id(b["bot_id"], main_bot) or b["bot_id"] in _bot_busy:
             continue
         task = asyncio.create_task(
             _poll_one(pool, http, b["bot_id"], b["token"], main_bot),
@@ -1112,6 +1113,9 @@ async def _process_bot(
 ) -> None:
     """Разобрать обновления бота. `updates` — пришедшие вебхуком
     (services/managed_bot_webhooks.py); без них — забрать опросом."""
+    from services.platform_bot_transport import is_platform_bot_id
+    if is_platform_bot_id(bot_id, main_bot):
+        return
     # ── ЯДОВИТЫЙ АПДЕЙТ ──────────────────────────────────────────────────────
     # Разбор одного апдейта — длинный путь: авто-ответы, правила автоматизации,
     # воронки, эксперименты, релей оператору. Любое исключение на этом пути

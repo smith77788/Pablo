@@ -1982,6 +1982,10 @@ async def main() -> None:
             from services.telegram_polling_lease import run_exclusive_polling
 
             async def _poll_owned_replica():
+                from services.platform_bot_transport import prepare_primary_polling
+                # The exclusive lease owns recovery as well as polling.
+                while not await prepare_primary_polling(pool, bot):
+                    await asyncio.sleep(30)
                 # Mirrors share the lifetime of the main polling lease.
                 mirror_task = _spawn(_resilient("mirror_runtime", _mirror_rt.run,
                                                pool, dp, http, bot, _allowed_updates,
