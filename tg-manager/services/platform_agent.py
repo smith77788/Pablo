@@ -397,7 +397,9 @@ async def followup_sweep(pool, bot, now: datetime | None = None) -> int:
                                WHERE f.dialog_id=d.id AND f.step >= 2)
               AND NOT EXISTS (SELECT 1 FROM platform_followups f
                                WHERE f.dialog_id=d.id
-                                 AND f.sent_at > now() - make_interval(secs => $3))
+                                 AND (f.sent_at > now() - make_interval(secs => $3)
+                                      -- ответил после первого — второго не будет
+                                      OR d.last_at > f.sent_at))
             ORDER BY d.last_at LIMIT $2""", int(shop["bot_id"]), FOLLOWUP_BATCH,
         FOLLOWUP_SECOND_AFTER.total_seconds())
     bot_u = await pacq.main_bot_username()

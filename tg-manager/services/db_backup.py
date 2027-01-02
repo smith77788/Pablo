@@ -342,7 +342,9 @@ async def create_archive(pool, *, exclude: Optional[set[str]] = None) -> bytes:
                     info = tarfile.TarInfo(name=f"data/{tbl}.csv")
                     info.size = len(raw)
                     info.mtime = int(time.time())
-                    tar.addfile(info, io.BytesIO(raw))
+                    # Сжатие gzip — работа процессора на всю таблицу: вне цикла
+                    # событий, иначе бот и мини-апп стоят, пока пакуется дамп.
+                    await asyncio.to_thread(tar.addfile, info, io.BytesIO(raw))
                 mbytes = json.dumps(manifest, ensure_ascii=False, indent=2).encode("utf-8")
                 minfo = tarfile.TarInfo(name="manifest.json")
                 minfo.size = len(mbytes)
@@ -716,14 +718,21 @@ async def _drill_sequence_checks(conn, sequences: dict[str, int]) -> dict:
             "missing": missing, "out_of_range": out_of_range}
 
 
+def _parse_for_drill(archive: bytes):
+    manifest, tables = parse_archive(archive)
+    return manifest, tables, _archive_columns(tables)
+
+
 async def restore_drill(pool, archive: bytes) -> dict:
     """Учение: сверить строки во временных таблицах и границы сохранённых счётчиков.
 
     Метаданные не доказывают полноту архива или полномочия для записи в public.
     Изменения временных таблиц откатываются.
     """
-    manifest, tables = parse_archive(archive)
-    columns = _archive_columns(tables)
+    # Распаковка и разбор CSV — работа процессора на весь архив. В цикле событий
+    # она держала весь процесс (бот, мини-апп, операции) по 2 с каждые несколько
+    # часов: «Цикл событий стоит уже 2.0 с … restore_drill → _archive_columns».
+    manifest, tables, columns = await asyncio.to_thread(_parse_for_drill, archive)
     _check_operation_restore_tables(columns)
     sequences = _archive_sequence_values(manifest)
     report = {"ok": False, "tables": 0, "rows": 0, "mismatched": [], "skipped": []}
@@ -749,7 +758,7 @@ async def restore_drill(pool, archive: bytes) -> dict:
                 await conn.copy_to_table(tbl, schema_name=schema, source=io.BytesIO(raw),
                                          columns=columns[tbl], format="csv", header=True)
                 got = await conn.fetchval(f'SELECT count(*) FROM "{schema}".{quoted}')
-                want = _csv_rows(raw)
+                want = await asyncio.to_thread(_csv_rows, raw)
                 report["tables"] += 1
                 report["rows"] += int(got)
                 if int(got) != want:
@@ -889,7 +898,7 @@ async def run_backup_once(pool, bot, *, note: str = "", drill: bool = False) -> 
     payload = archive
     if _encrypt_enabled():
         try:
-            payload = encrypt_archive(archive)
+            payload = await asyncio.to_thread(encrypt_archive, archive)
         except Exception as e:
             # Отправить открытым, раз шифрование сломалось, — ровно та утечка,
             # от которой оно защищает. Лучше пропустить бэкап и сказать об этом.
@@ -902,7 +911,7 @@ async def run_backup_once(pool, bot, *, note: str = "", drill: bool = False) -> 
             + ("DB_BACKUP_KEY" if os.getenv("DB_BACKUP_KEY", "").strip()
                else "TOKEN_ENCRYPTION_KEY"))
     try:
-        verify_payload(payload, archive)
+        await asyncio.to_thread(verify_payload, payload, archive)
     except Exception as e:
         log.error("db_backup: архив не прошёл проверку восстановимости, НЕ отправлен (тип=%s)",
                   type(e).__name__)

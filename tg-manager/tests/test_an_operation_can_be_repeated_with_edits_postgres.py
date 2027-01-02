@@ -213,3 +213,28 @@ def test_the_card_offers_it():
     assert "openOpClone(" in detail and "Повторить с правками" in detail
     submit = js_function("submitOpClone")
     assert "/clone'" in submit and "changes" in submit
+
+
+@pytest.mark.skipif(not DSN, reason="нужен живой Postgres: INFRAGRAM_TEST_DSN")
+def test_a_copy_on_raw_foreign_or_malformed_targets_is_refused():
+    """Разбор прода 02.01.2027 (#1324): сырой channel_ids в теле копии шёл в
+    params без проверки владельца и формы."""
+    async def body(client, pool, ids):
+        src = ids["done"]
+        statuses = []
+        for bad in ([11, 987654321], "11,12", {"a": 1}):
+            r = await client.post(f"/api/miniapp/operation/{src}/clone", json={"channel_ids": bad})
+            statuses.append(r.status)
+        # Копия публикации идёт только по тому же набору каналов (шина:
+        # check_catalog_publish_derivation), поэтому свои id — тот же набор.
+        ok = await client.post(f"/api/miniapp/operation/{src}/clone", json={"channel_ids": [13, 12, 11]})
+        res = await ok.json()
+        row = await pool.fetchrow("SELECT params, total_items FROM operation_queue WHERE id=$1",
+                                  res.get("new_id"))
+        return statuses, ok.status, dict(row) if row else None
+
+    statuses, ok, row = _run(body)
+    assert statuses == [400, 400, 400]
+    assert ok == 200 and row
+    p = row["params"] if isinstance(row["params"], dict) else json.loads(row["params"])
+    assert p["channel_ids"] == [13, 12, 11] and row["total_items"] == 3

@@ -2519,17 +2519,18 @@ def setup_routes(app: web.Application, pool) -> None:
                 if rt is None or new_targets != [rt[0]]:
                     return _err("У этой операции цели задаются по-другому — на другие цели её не повторить", 400)
                 old_ids = params[rt[0]]
-                # Копия идёт мимо экрана запуска, а у экранов свои потолки
-                # (каналов в плане, аккаунтов в волне). Шире исходной операции
-                # копия не растёт сверх RETARGET_GROWTH_FLOOR: больше — с экрана.
-                if len(data[rt[0]]) > max(len(old_ids), _opv.RETARGET_GROWTH_FLOOR):
-                    return _err(f"Целей {len(data[rt[0]])} — больше, чем шло в этой операции "
+                try:  # только свои id и только список чисел (#1324)
+                    ids = await _opv.owned_retarget_ids(pool, uid, rt[0], data[rt[0]])
+                except ValueError as exc:
+                    return _err(str(exc), 400)
+                # Копия не растёт шире исходной сверх RETARGET_GROWTH_FLOOR.
+                if len(ids) > max(len(old_ids), _opv.RETARGET_GROWTH_FLOOR):
+                    return _err(f"Целей {len(ids)} — больше, чем шло в этой операции "
                                 f"({len(old_ids)}). Запустите с экрана действия: там свои ограничения", 400)
-                params[rt[0]] = data[rt[0]]
-                # Число целей пересчитываем, только если список и был целями
-                # (у части операций account_ids — исполнители, а не цели).
+                params[rt[0]] = ids
+                # account_ids бывают исполнителями, а не целями.
                 if total == len(old_ids):
-                    total = len(data[rt[0]])
+                    total = len(ids)
             # Ссылка на источник — чтобы вторая копия видела, что первая ещё идёт.
             # Журнал она НЕ связывает (это не retry_of_op): копия — полный прогон.
             params["cloned_from_op"] = op_id
