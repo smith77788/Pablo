@@ -335,3 +335,20 @@ def test_toggles_read_back_what_the_switches_wrote():
             await pool.execute("DELETE FROM crm_weekly_digests WHERE owner_id = $1", UID)
             await pool.close()
     asyncio.run(go())
+
+
+def test_export_outer_failure_is_redacted(monkeypatch, caplog):
+    from services import crm_export_all
+
+    marker = "synthetic-private-serialization-field"
+    async def build(pool, owner_id):
+        assert owner_id == UID
+        raise ValueError(marker)
+
+    monkeypatch.setattr(crm_export_all, "build", build)
+    response = _call(monkeypatch, "GET", "/api/miniapp/crm/tools/export.zip")
+    assert response.status == 500
+    assert "Content-Disposition" not in response.headers
+    assert marker not in response.body.decode()
+    assert marker not in caplog.text
+    assert not any(r.exc_info for r in caplog.records)

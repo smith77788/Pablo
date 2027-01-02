@@ -339,7 +339,7 @@ async def get_upcoming_reminders(pool, owner_id: int, limit: int = 20) -> list:
     rows = await pool.fetch(
         '''SELECT crm.*, uc.first_name, uc.last_name, uc.username
            FROM contact_crm crm
-           JOIN unified_contacts uc ON uc.id = crm.contact_id
+           JOIN unified_contacts uc ON uc.id = crm.contact_id AND uc.owner_id = crm.owner_id
            WHERE crm.owner_id=$1 AND crm.next_reminder_at IS NOT NULL
            AND crm.next_reminder_at >= NOW()
            ORDER BY crm.next_reminder_at ASC LIMIT $2''',
@@ -366,7 +366,7 @@ async def get_crm_overdue(pool, owner_id: int, limit: int | None = None) -> list
     """
     sql = '''SELECT crm.*, uc.first_name, uc.last_name, uc.username
            FROM contact_crm crm
-           JOIN unified_contacts uc ON uc.id = crm.contact_id
+           JOIN unified_contacts uc ON uc.id = crm.contact_id AND uc.owner_id = crm.owner_id
            WHERE crm.owner_id=$1 AND crm.next_reminder_at < NOW()
            ORDER BY crm.next_reminder_at ASC'''
     if limit is not None:
@@ -397,7 +397,9 @@ COLD_SQL = ("cc.stage IN ('lead','contact','proposal','negotiation') "
 
 async def count_crm_cold(pool, owner_id: int) -> int:
     return int(await pool.fetchval(
-        f"SELECT COUNT(*) FROM contact_crm cc WHERE cc.owner_id = $1 AND {COLD_SQL}",
+        f"SELECT COUNT(*) FROM contact_crm cc WHERE cc.owner_id = $1 AND {COLD_SQL} "
+        "AND EXISTS (SELECT 1 FROM unified_contacts uc WHERE uc.id = cc.contact_id "
+        "AND uc.owner_id = cc.owner_id)",
         owner_id) or 0)
 
 
@@ -405,7 +407,7 @@ async def count_crm_overdue(pool, owner_id: int) -> int:
     """Сколько всего просрочено — тем же условием, что и список выше."""
     return int(await pool.fetchval(
         '''SELECT COUNT(*) FROM contact_crm crm
-           JOIN unified_contacts uc ON uc.id = crm.contact_id
+           JOIN unified_contacts uc ON uc.id = crm.contact_id AND uc.owner_id = crm.owner_id
            WHERE crm.owner_id=$1 AND crm.next_reminder_at < NOW()''',
         owner_id) or 0)
 
@@ -431,12 +433,16 @@ async def pipeline(pool, owner_id: int) -> dict:
                       COALESCE(SUM(deal_value), 0) AS total_value
                FROM contact_crm
                WHERE owner_id = $1
+                 AND EXISTS (SELECT 1 FROM unified_contacts uc
+                             WHERE uc.id = contact_crm.contact_id AND uc.owner_id = contact_crm.owner_id)
                GROUP BY stage, currency''',
             owner_id),
         pool.fetchval(
             "SELECT COUNT(*) FROM contact_crm "
             "WHERE owner_id = $1 AND next_reminder_at IS NOT NULL "
-            "AND next_reminder_at <= NOW() + INTERVAL '7 days'",
+            "AND next_reminder_at <= NOW() + INTERVAL '7 days' "
+            "AND EXISTS (SELECT 1 FROM unified_contacts uc WHERE uc.id = contact_crm.contact_id "
+            "AND uc.owner_id = contact_crm.owner_id)",
             owner_id),
         count_crm_overdue(pool, owner_id),
         count_crm_cold(pool, owner_id),

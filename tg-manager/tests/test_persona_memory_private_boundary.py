@@ -10,13 +10,10 @@ from services.mini_app_auth import make_token
 from tests.isolated_migrated_pg import migrated_local_dsn
 
 
-@pytest.fixture(autouse=True)
-def _owner_keeps_dialogs_local(monkeypatch):
-    """Эти проверки — про режим, где владелец держит диалоги локально
-    (ai_gateway.DIALOG_AI_EXTERNAL = False). С 01.01.2027 по решению владельца
-    он выключен, но режим остаётся и должен работать как раньше."""
-    from services import ai_gateway as _gw
-    monkeypatch.setattr(_gw, "DIALOG_AI_EXTERNAL", False)
+@pytest.fixture(autouse=True, params=[False, True])
+def _owner_keeps_dialogs_local(monkeypatch, request):
+    """Private unclassified memory stays local independently of CRM external mode."""
+    monkeypatch.setattr(ai_gateway, "DIALOG_AI_EXTERNAL", request.param)
 
 
 OWNER, OTHER = 953006001, 953006002

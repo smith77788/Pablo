@@ -125,14 +125,19 @@ async def test_primary_recovery_after_soft_delete_with_real_postgres(monkeypatch
     from services.platform_bot_transport import prepare_primary_polling
     dsn=os.getenv('INFRAGRAM_TEST_DSN')
     if not dsn: pytest.skip('requires disposable PostgreSQL')
-    pool=await asyncpg.create_pool(dsn,min_size=1,max_size=2)
+    pool=await asyncpg.connect(dsn)
     calls=[]
     async def call(http,token,method,**kw):
         calls.append((token,method));return {'ok':True,'result':True}
     monkeypatch.setattr(bot_api,'_call',call)
     try:
-        for bot_id,token in ((BOT,TOKEN),(OTHER,OTHER_TOKEN)):
-            await pool.execute('INSERT INTO managed_bots(bot_id,token,username,added_by,is_active,use_webhook) VALUES($1,$2,$3,998881,TRUE,FALSE)',bot_id,token,f'fixture_{bot_id}')
+        # Reconciliation deliberately scans the whole table. Keep the real
+        # PostgreSQL schema in a connection-local table so earlier test fixtures
+        # cannot be registered or have their flags changed. Explicit id avoids
+        # consuming a shared sequence from the copied column default.
+        await pool.execute('CREATE TEMP TABLE managed_bots (LIKE public.managed_bots INCLUDING ALL)')
+        for row_id,(bot_id,token) in enumerate(((BOT,TOKEN),(OTHER,OTHER_TOKEN)),1):
+            await pool.execute('INSERT INTO managed_bots(id,bot_id,token,username,added_by,is_active,use_webhook) VALUES($1,$2,$3,$4,998881,TRUE,FALSE)',row_id,bot_id,token,f'fixture_{bot_id}')
         await M.sync(pool,None)
         # Общая тестовая база держит боты других тестов: смотрим только свои.
         assert [c for c in calls if c[0] in (TOKEN,OTHER_TOKEN)]==[(OTHER_TOKEN,'setWebhook')]
@@ -149,5 +154,4 @@ async def test_primary_recovery_after_soft_delete_with_real_postgres(monkeypatch
         assert actions==[{'drop_pending_updates':False}]
         assert await pool.fetchval('SELECT deleted_at IS NOT NULL FROM managed_bots WHERE bot_id=$1',BOT) is True
     finally:
-        await pool.execute('DELETE FROM managed_bots WHERE bot_id=ANY($1::bigint[])',[BOT,OTHER])
         await pool.close()

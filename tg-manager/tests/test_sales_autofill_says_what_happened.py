@@ -33,12 +33,14 @@ def _replies(monkeypatch, *texts, limited=False):
     calls = []
 
     async def fake_chat(messages, **kw):
+        assert kw["local_only"] is True
         calls.append(kw)
         t = texts[min(len(calls) - 1, len(texts) - 1)]
         r = ai_gateway.AiReply(text=t, provider="p", model="m")
         r.limited = limited
         return r
 
+    monkeypatch.setattr(ai_gateway, "local_model_available", lambda: True)
     monkeypatch.setattr(ai_gateway, "chat", fake_chat)
     return calls
 

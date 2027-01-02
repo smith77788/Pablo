@@ -121,7 +121,7 @@ def test_persona_no_local_answer_leaves_pending_facts_without_fallback(monkeypat
     calls, sql = [], []
 
     async def unavailable(*a, **kw):
-        assert kw["local_only"] is (not ai_gateway.DIALOG_AI_EXTERNAL)
+        assert kw["local_only"] is True
         calls.append(1)
         return ai_gateway.AiReply(errors=["нет ответа"])
 

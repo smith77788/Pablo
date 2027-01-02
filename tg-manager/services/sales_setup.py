@@ -9,8 +9,8 @@
     промокоды, остаётся выбрать бота;
   • чек-лист готовности: бот назначен, прайс есть, ИИ отвечает, есть кому
     принимать заявки;
-  • «О бизнесе» своими словами → ИИ раскладывает по полям, владелец видит
-    предложение и сам решает, что применить.
+  • «О бизнесе» своими словами → предложение только из проверенной локальной
+    модели; без неё — исходный черновик, владелец сам решает, что применить.
 """
 from __future__ import annotations
 
@@ -288,7 +288,7 @@ class AutofillError(ValueError):
     unavailable — ИИ не ответил (лимит тарифа, все модели недоступны);
     declined — модель ответила не данными, а отказом или рассуждением;
     broken — модель начала JSON, но он оборван или испорчен;
-    privacy — владелец держит диалоги локально, а локальной модели нет."""
+    privacy — локальная модель недоступна, внешняя обработка запрещена."""
 
     def __init__(self, kind: str, message: str):
         super().__init__(message)
@@ -327,11 +327,18 @@ async def autofill(owner_id: int, text: str) -> dict:
     t = (text or "").strip()
     if len(t) < 30:
         raise ValueError("Опишите бизнес подробнее: что продаёте, кому, где и на каких условиях")
-    # Решение владельца (ai_gateway.DIALOG_AI_EXTERNAL; 01.01.2027 «Вернуть ИИ»):
-    # при False описание бизнеса не уходит внешней модели (#1042).
-    if not ai_gateway.DIALOG_AI_EXTERNAL:
-        raise AutofillError("privacy", "Описание не разобрано: локальная модель недоступна; "
-                            "внешняя обработка конфиденциального текста запрещена")
+    # Free-form owner descriptions may contain client data or credentials.
+    # The dialog AI mode is not permission to disclose arbitrary private text.
+    def privacy_error():
+        return AutofillError("privacy", "Описание не разобрано: локальная модель недоступна; "
+                             "внешняя обработка конфиденциального текста запрещена")
+    try:
+        ready = ai_gateway.local_model_available() is True
+    except Exception:  # noqa: BLE001 — readiness failure must not leak details
+        log.warning("sales autofill: локальная модель недоступна")
+        ready = False
+    if not ready:
+        raise privacy_error()
     err: AutofillError | None = None
     for _attempt in (1, 2):
         try:
@@ -340,15 +347,19 @@ async def autofill(owner_id: int, text: str) -> dict:
                  {"role": "user", "content": t[:6000]}],
                 task=ai_gateway.TASK_BACKGROUND, owner_id=owner_id,
                 max_tokens=_AUTOFILL_MAX_TOKENS, temperature=0.2,
-                timeout=_AUTOFILL_TIMEOUT_S), timeout=AUTOFILL_TOTAL_S / 2)
+                timeout=_AUTOFILL_TIMEOUT_S, local_only=True), timeout=AUTOFILL_TOTAL_S / 2)
         except asyncio.TimeoutError:
             reply = ai_gateway.AiReply(errors=["разбор не уложился во время"])
+        except Exception:  # noqa: BLE001 — never echo input or diagnostics
+            log.warning("sales autofill: локальная обработка не завершилась")
+            raise AutofillError("unavailable", "Описание не разобрано: локальная модель сейчас не отвечает") from None
+        if reply.privacy_blocked:
+            raise privacy_error()
         out = parse_autofill(reply.text or "")
         if out is not None:
             return out
         err = autofill_failure(reply.text, limited=reply.limited, errors=reply.errors)
-        log.info("sales autofill owner=%s: %s (%s/%s; %s)", owner_id, err.kind,
-                 reply.provider, reply.model, "; ".join(reply.errors)[:300])
+        log.info("sales autofill: %s", err.kind)
         if err.kind != "broken":
             break
     raise err

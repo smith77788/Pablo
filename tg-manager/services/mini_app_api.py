@@ -6301,13 +6301,11 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             return _json_resp({"ok": False, "privacy_blocked": True,
                                "error": _owner_ru("Локальная модель недоступна; внешняя передача запрещена", quiet=True)}, 422)
 
-        # Личные образцы и память не собираем даже в промпт, пока владелец не
-        # открыл их моделям (ai_gateway.DIALOG_AI_EXTERNAL, 28.12 «Открыть и их»)
-        # и нет локальной модели.
+        # Личные образцы и память не собираем до подтверждения локальной модели.
         if not _pv.private_model_ready():
             return private_unavailable()
         from services import ai_gateway
-        private = not ai_gateway.DIALOG_AI_EXTERNAL
+        private = True
         f = _persona_fields(body, local_only=private)
         message = (str(body.get("message") or "").strip()[:500]
                    or "Привет! Как тебе последние новости в твоей теме?")

@@ -27,6 +27,8 @@ def _holds_the_lease(monkeypatch):
     tests/test_one_updates_poller.py.
     """
     monkeypatch.setattr(rg, "holds_executor_lease", lambda: True)
+    # Both fixture IDs are managed bots, not the synthetic primary from conftest.
+    monkeypatch.setenv("MANAGER_BOT_TOKEN", "9917712:synthetic-primary")
 
 
 async def test_launch_returns_at_once_and_fast_bot_is_not_held():

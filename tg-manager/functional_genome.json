@@ -281,31 +281,31 @@
    "task": "ai_gateway.TASK_BACKGROUND",
    "dead": false,
    "why": "",
-   "retired": "Вызов ИИ перенесён в consolidate_detailed (PR #1215); с 01.01.2027 по слову владельца «Вернуть ИИ» он снова идёт через шлюз, когда DIALOG_AI_EXTERNAL = True."
+   "retired": "Вызов перенесён в consolidate_detailed (PR #1215); конфиденциальная память обрабатывается только локально по требованию владельца 24.12, локальная модель недоступна."
   },
   "ai:services/persona_voice.py:consolidate_detailed": {
    "kind": "ai_call",
    "title": "consolidate_detailed",
    "call": "chat",
    "task": "ai_gateway.TASK_BACKGROUND",
-   "dead": false,
-   "why": ""
+   "dead": true,
+   "why": "local_only"
   },
   "ai:services/persona_voice.py:consolidate_peer": {
    "kind": "ai_call",
    "title": "consolidate_peer",
    "call": "chat",
    "task": "ai_gateway.TASK_BACKGROUND",
-   "dead": false,
-   "why": ""
+   "dead": true,
+   "why": "local_only"
   },
   "ai:services/persona_voice.py:pick_best": {
    "kind": "ai_call",
    "title": "pick_best",
    "call": "chat",
    "task": "ai_gateway.TASK_BACKGROUND",
-   "dead": false,
-   "why": ""
+   "dead": true,
+   "why": "local_only"
   },
   "ai:services/platform_instagram.py:generate_post": {
    "kind": "ai_call",
@@ -376,8 +376,8 @@
    "title": "autofill",
    "call": "chat",
    "task": "ai_gateway.TASK_BACKGROUND",
-   "dead": false,
-   "why": ""
+   "dead": true,
+   "why": "local_only"
   },
   "ai:services/sales_shop.py:from_photo": {
    "kind": "ai_call",
@@ -11475,6 +11475,32 @@
    "to": "Приглашения → Массовый инвайт",
    "entry": "openMassInvite()",
    "since": "2026-12-25"
+  }
+ ],
+ "accepted_log": [
+  {
+   "fid": "ai:services/persona_voice.py:consolidate_detailed",
+   "change": "ai_off",
+   "why": "Требование владельца 24.12: конфиденциальные данные не передаются внешним моделям. Допускается только подтверждённая локальная обработка; сейчас она недоступна. Исходные данные и ручной черновик сохранены.",
+   "date": "2027-01-02"
+  },
+  {
+   "fid": "ai:services/persona_voice.py:consolidate_peer",
+   "change": "ai_off",
+   "why": "Требование владельца 24.12: конфиденциальные данные не передаются внешним моделям. Допускается только подтверждённая локальная обработка; сейчас она недоступна. Исходные данные и ручной черновик сохранены.",
+   "date": "2027-01-02"
+  },
+  {
+   "fid": "ai:services/sales_setup.py:autofill",
+   "change": "ai_off",
+   "why": "Требование владельца 24.12: конфиденциальные данные не передаются внешним моделям. Допускается только подтверждённая локальная обработка; сейчас она недоступна. Исходные данные и ручной черновик сохранены.",
+   "date": "2027-01-02"
+  },
+  {
+   "fid": "ai:services/persona_voice.py:pick_best",
+   "change": "ai_off",
+   "why": "Требование владельца 24.12: конфиденциальные данные не передаются внешним моделям. Выбор с личной памятью и перепиской допускается только локально; при недоступной модели сохраняется прежний выбор по правилам.",
+   "date": "2027-01-02"
   }
  ]
 }

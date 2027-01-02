@@ -594,10 +594,18 @@ def setup_routes(app: web.Application, pool) -> None:
         if not uid:
             return _err("Unauthorized", 401)
         q = request.query
-        try:
-            bid = int(q["bot_id"]) if q.get("bot_id") else None
-        except ValueError:
-            bid = None
+        bid = None
+        if "bot_id" in q:
+            # Отсутствие фильтра и неверный фильтр — разные запросы.
+            # Отрицательный ключ принадлежит подключённому аккаунту.
+            raw = q["bot_id"]
+            digits = raw.removeprefix("-")
+            if (sum(key == "bot_id" for key, _ in q.items()) != 1 or not digits.isascii()
+                    or not digits.isdecimal() or len(digits) > 19):
+                return _err("Неверный источник заказов", 400)
+            bid = int(raw)
+            if not -(2 ** 63) <= bid < 2 ** 63:
+                return _err("Неверный источник заказов", 400)
         _st = q.get("status") or None
         lim = _list_limit(request, 100, 500)
         off = _list_offset(request)

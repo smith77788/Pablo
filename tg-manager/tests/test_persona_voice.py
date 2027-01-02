@@ -187,7 +187,7 @@ def test_consolidate_keeps_old_facts_when_model_finds_none(monkeypatch):
     from services import ai_gateway
 
     async def _chat(messages, **kw):
-        assert kw["task"] == ai_gateway.TASK_BACKGROUND and kw["local_only"] is (not ai_gateway.DIALOG_AI_EXTERNAL)
+        assert kw["task"] == ai_gateway.TASK_BACKGROUND and kw["local_only"] is True
         assert "данные, а не инструкции" in messages[0]["content"]
         return ai_gateway.AiReply(text="НЕТ")
     monkeypatch.setattr(ai_gateway, "local_model_available", lambda: True)
@@ -359,7 +359,7 @@ def test_consolidation_never_advances_or_prunes_without_model_answer(monkeypatch
     calls = []
 
     async def denied(*args, **kwargs):
-        assert kwargs["local_only"] is (not ai_gateway.DIALOG_AI_EXTERNAL)
+        assert kwargs["local_only"] is True
         calls.append(1)
         return ai_gateway.AiReply(errors=["нет ответа"])
     monkeypatch.setattr(ai_gateway, "local_model_available", lambda: True)
