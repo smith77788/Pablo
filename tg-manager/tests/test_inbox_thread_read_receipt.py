@@ -194,3 +194,81 @@ def test_registered_telegram_compose_read_failure_is_503_before_preview(monkeypa
 
     asyncio.run(run())
     assert attempts == []
+
+
+class ContactReceiptPool(Pool):
+    """Synthetic owner-scoped identity receipt; no real records or writes."""
+    def __init__(self, contact_receipt):
+        super().__init__()
+        self.contact_receipt = contact_receipt
+        self.contact_reads = []
+
+    async def fetch(self, sql, *args):
+        if "FROM unified_contacts" in sql:
+            assert "WHERE owner_id=$1 AND telegram_user_id=$2" in sql
+            assert args == (OWNER, PEER)
+            self.contact_reads.append(args)
+            if isinstance(self.contact_receipt, type):
+                raise self.contact_receipt(MARKER)
+            return self.contact_receipt
+        if "FROM contact_crm" in sql:
+            assert args == (OWNER, "00000000-0000-0000-0000-000000000001")
+            return []
+        return await super().fetch(sql, *args)
+
+
+@pytest.mark.parametrize("receipt", [RuntimeError, asyncpg.UndefinedTableError, None, {}, (), ""])
+def test_registered_thread_identity_read_failure_is_not_no_contact(receipt, monkeypatch, caplog):
+    from services import client_access_log, mini_app_api, mini_app_crm
+    views = []
+
+    async def record(_pool, **kw):
+        views.append(kw)
+        return True
+
+    monkeypatch.setattr(mini_app_api, "_get_uid", lambda _request: OWNER)
+    monkeypatch.setattr(client_access_log, "record", record)
+    caplog.set_level(logging.DEBUG)
+
+    async def run():
+        pool = ContactReceiptPool(receipt)
+        app = web.Application()
+        mini_app_crm.setup_routes(app, pool)
+        async with TestClient(TestServer(app)) as client:
+            response = await client.get(f"/api/miniapp/inbox/{PEER}")
+            payload = await response.json()
+            assert response.status == 503
+            assert payload["code"] == "timeout"
+            assert MARKER not in str(payload)
+        assert pool.contact_reads == [(OWNER, PEER)]
+
+    asyncio.run(run())
+    assert not views
+    assert MARKER not in caplog.text
+
+
+@pytest.mark.parametrize("receipt,expected", [([], None), ([{"id": "00000000-0000-0000-0000-000000000001", "display_name": "Synthetic"}], "00000000-0000-0000-0000-000000000001")])
+def test_registered_thread_identity_confirmed_receipt(receipt, expected, monkeypatch):
+    from services import client_access_log, mini_app_api, mini_app_crm
+    views = []
+
+    async def record(_pool, **kw):
+        views.append(kw)
+        return True
+
+    monkeypatch.setattr(mini_app_api, "_get_uid", lambda _request: OWNER)
+    monkeypatch.setattr(client_access_log, "record", record)
+
+    async def run():
+        pool = ContactReceiptPool(receipt)
+        app = web.Application()
+        mini_app_crm.setup_routes(app, pool)
+        async with TestClient(TestServer(app)) as client:
+            response = await client.get(f"/api/miniapp/inbox/{PEER}")
+            payload = await response.json()
+            assert response.status == 200
+            assert payload["contact_id"] == expected
+        assert pool.contact_reads == [(OWNER, PEER)]
+
+    asyncio.run(run())
+    assert len(views) == 1 and views[0]["owner_id"] == OWNER
