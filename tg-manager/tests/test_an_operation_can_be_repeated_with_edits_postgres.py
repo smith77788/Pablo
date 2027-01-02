@@ -225,6 +225,8 @@ def test_a_copy_on_raw_foreign_or_malformed_targets_is_refused():
         for bad in ([11, 987654321], "11,12", {"a": 1}):
             r = await client.post(f"/api/miniapp/operation/{src}/clone", json={"channel_ids": bad})
             statuses.append(r.status)
+        # Идущая операция по тем же каналам дала бы законный 409 — убираем её.
+        await pool.execute("DELETE FROM operation_queue WHERE id=$1", ids["running"])
         ok = await client.post(f"/api/miniapp/operation/{src}/clone", json={"channel_ids": [12, 13]})
         res = await ok.json()
         row = await pool.fetchrow("SELECT params, total_items FROM operation_queue WHERE id=$1",
