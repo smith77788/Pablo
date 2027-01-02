@@ -25,7 +25,9 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from services import channel_brain as cb  # noqa: E402
 from services import channel_brain_store as store  # noqa: E402
+
 from tests.miniapp_source import api_source
+from tests.worker_source import worker_source
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 
@@ -155,7 +157,7 @@ def test_db_failure_never_blocks(monkeypatch):
 
 
 def test_mass_publish_calls_the_gate():
-    src = _read("services/op_worker.py")
+    src = worker_source()
     assert "autonomous_block(pool, owner_id, mp_text" in src, (
         "исполнитель массовой публикации не спрашивает редактора"
     )
@@ -169,7 +171,7 @@ def test_mass_publish_calls_the_gate():
 def test_gate_runs_after_content_safety_not_before():
     """content_safety (запрещённый контент) — базовый предохранитель и должен
     стоять первым; редактор про качество, он ниже."""
-    src = _read("services/op_worker.py")
+    src = worker_source()
     assert src.index("content_safety") < src.index("autonomous_block(pool")
 
 

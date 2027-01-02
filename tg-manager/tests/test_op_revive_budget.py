@@ -21,6 +21,8 @@ from __future__ import annotations
 import os
 import re
 
+from tests.worker_source import worker_source
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
@@ -45,7 +47,7 @@ def test_migration_adds_revive_count():
 
 
 def test_budget_is_bounded_and_configurable():
-    ow = _read("services/op_worker.py")
+    ow = worker_source()
     assert "_MAX_REVIVES = _int_env(" in ow, "бюджет живучести должен быть настраиваемым"
     m = re.search(r'_MAX_REVIVES = _int_env\("OP_MAX_REVIVES", (\d+), (\d+), (\d+)\)', ow)
     assert m, "бюджет живучести не найден"
@@ -63,7 +65,7 @@ def test_startup_reset_counts_revives():
     без продвижения бюджет по-прежнему тратится, а абсолютный счёт растёт
     всегда — ядовитой операции спрятаться не за чем.
     """
-    body = _fn(_read("services/op_worker.py"), "_reset_stale_running")
+    body = _fn(worker_source(), "_reset_stale_running")
     assert "ELSE COALESCE(revive_count, 0) + 1" in body, (
         "сброс после рестарта не увеличивает счётчик воскрешений без "
         "продвижения — ядовитая операция будет подниматься бесконечно"
@@ -84,7 +86,7 @@ def test_startup_reset_counts_revives():
 
 def test_startup_reset_fails_poisoned_ops():
     """Исчерпавшая бюджет операция получает терминальный статус, а не новый круг."""
-    body = _fn(_read("services/op_worker.py"), "_reset_stale_running")
+    body = _fn(worker_source(), "_reset_stale_running")
     assert "COALESCE(revive_count, 0) >= $1" in body
     assert "SET status = 'failed'" in body
     assert "_MAX_REVIVES" in body
@@ -95,7 +97,7 @@ def test_startup_reset_fails_poisoned_ops():
 
 def test_watchdog_counts_revives_and_fails_poisoned():
     """Зависшая (а не упавшая) операция — тот же класс: сторож её тоже ограничивает."""
-    body = _fn(_read("services/op_worker.py"), "_watchdog_stale")
+    body = _fn(worker_source(), "_watchdog_stale")
     assert "ELSE COALESCE(revive_count, 0) + 1" in body, (
         "сторож зависших не тратит бюджет — операция будет забирать флот раз в час вечно"
     )
@@ -115,7 +117,7 @@ def test_watchdog_counts_revives_and_fails_poisoned():
 
 def test_watchdog_poison_respects_active_ops():
     """Живую операцию этого процесса гасить нельзя — она не зависла, она работает."""
-    body = _fn(_read("services/op_worker.py"), "_watchdog_stale")
+    body = _fn(worker_source(), "_watchdog_stale")
     poison = body[body.index("SET status = 'failed'"):body.index("SET status = 'pending'")]
     assert "id != ALL($2::bigint[])" in poison, (
         "гашение по бюджету обязано исключать активные op, как и сброс"
@@ -127,7 +129,7 @@ def test_watchdog_poison_respects_active_ops():
 
 def test_poisoned_op_explains_itself_to_owner():
     """Владелец должен прочитать, ПОЧЕМУ операция остановлена, а не гадать."""
-    ow = _read("services/op_worker.py")
+    ow = worker_source()
     assert "_POISON_ERROR" in ow
     m = re.search(r'_POISON_ERROR = \(\n((?:\s+".*"\n)+)\)', ow)
     assert m, "текст причины не найден"
@@ -145,7 +147,7 @@ def test_revive_column_self_heals_on_lag():
     Без колонки ОБА сторожа падали бы на каждом тике — то есть живучесть
     исчезала бы целиком вместо того, чтобы ограничиться.
     """
-    ow = _read("services/op_worker.py")
+    ow = worker_source()
     assert "async def _ensure_revive_column" in ow
     assert "ADD COLUMN IF NOT EXISTS revive_count" in ow
     reset = _fn(ow, "_reset_stale_running")
@@ -160,7 +162,7 @@ def test_revive_column_self_heals_on_lag():
 
 def test_error_retry_budget_stays_separate():
     """retry_count не должен расходоваться на воскрешения (и наоборот)."""
-    ow = _read("services/op_worker.py")
+    ow = worker_source()
     requeue = _fn(ow, "_maybe_requeue")
     assert "retry_count=$1" in requeue
     assert "revive_count" not in requeue, (

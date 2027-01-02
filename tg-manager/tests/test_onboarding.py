@@ -190,7 +190,7 @@ def test_bot_deeplinks_are_handled_in_frontend():
     html = _html()
     assert "k==='onboarding'" in html and "k==='accounts_add'" in html
     src = open(os.path.join(ROOT, "bot", "handlers", "start.py"), encoding="utf-8").read()
-    assert "#onboarding" in src
+    assert 'app_route(url, "onboarding")' in src
     assert "_onboarding_message" in src
 
 
@@ -218,9 +218,15 @@ def test_unknown_goal_falls_back_to_original_path():
 def test_seller_path_has_no_accounts_or_proxy():
     d = onboarding.build_checklist(accounts=0, plan_paid=False, goal="sell_bot")
     assert d["needs_goal"] is False and d["goal"] == "sell_bot"
+    # Свой бот больше не первый шаг: магазин открывается без него и без подписки.
+    assert _ids(d) == ["shop", "first_result"]
+    assert d["next_step"] == "shop" and d["activated"] is False
+    assert d["steps"][0]["action"] == {"kind": "open_shop"}
+    d = onboarding.build_checklist(accounts=0, goal="sell_bot", shops=1, sales_orders=1)
+    assert d["activated"] is True and "заказ" in d["first_result"]["title"]
+    # У кого бот уже есть, идёт прежним путём.
+    d = onboarding.build_checklist(accounts=0, plan_paid=False, goal="sell_bot", bots=1)
     assert _ids(d) == ["bot", "persona", "plan", "first_result"]
-    assert d["next_step"] == "bot" and d["activated"] is False
-    assert d["steps"][0]["action"] == {"kind": "add_bot"}
 
 
 def test_seller_path_progress_and_result():
@@ -315,3 +321,15 @@ def test_goal_migration_registered():
     name = "schema_v290_onboarding_goal.sql"
     assert os.path.exists(os.path.join(ROOT, name))
     assert name in open(os.path.join(ROOT, "schema_checksums.txt"), encoding="utf-8").read()
+
+
+def test_seller_trial_hint_asks_for_a_bot_not_an_account():
+    # Продавцу триал открывает бот: подсказка не должна звать подключать аккаунт.
+    d = onboarding.build_checklist(accounts=0, plan_paid=False, trial_available=True,
+                                   goal="sell_bot", bots=1)
+    plan = next(s for s in d["steps"] if s["id"] == "plan")
+    assert plan["title"] == "Пробный период" and plan["action"] is None
+    assert "бота" in plan["hint"] and "аккаунт" not in plan["hint"]
+    # Путь рассылок по-прежнему зовёт аккаунт.
+    d = onboarding.build_checklist(accounts=0, plan_paid=False, trial_available=True)
+    assert "аккаунт" in next(s for s in d["steps"] if s["id"] == "plan")["hint"]

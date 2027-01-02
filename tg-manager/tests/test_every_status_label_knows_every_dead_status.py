@@ -113,7 +113,11 @@ def test_the_rule_covers_the_places_it_was_written_for():
                     p = os.path.join(dirpath, f)
                     with open(p, encoding="utf-8") as fh:
                         if any(True for _ in _py_label_dicts(fh.read())):
-                            files.add(os.path.relpath(p, ROOT))
+                            rel = os.path.relpath(p, ROOT)
+                            # Драйверы services/op_drivers — часть воркера (R7).
+                            if rel.startswith(os.path.join("services", "op_drivers")):
+                                rel = os.path.join("services", "op_worker.py")
+                            files.add(rel)
     for must in ("bot/handlers/accounts.py", "services/op_worker.py",
                  "services/warmup_status.py", "bot/handlers/health_dashboard.py"):
         assert must in files, f"правило перестало видеть словарь подписей в {must}"

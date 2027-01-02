@@ -23,7 +23,13 @@ async def pool(monkeypatch):
     await conn.execute(f'CREATE SCHEMA "{schema}"')
     pool = await asyncpg.create_pool(dsn, min_size=1, max_size=3, server_settings={"search_path": schema})
     root = Path(__file__).parents[1]
-    for name in ("schema_v27.sql", "schema_v126.sql", "schema_v392_instagram_templates.sql"):
+    # v389 добавлен к набору: отчёт кампании называет собеседника по имени из
+    # `instagram_threads` (раньше в колонке «Диалог» стоял внутренний номер, по
+    # которому нельзя понять, кому ушло). Без этого файла стенд падал на
+    # отсутствующей таблице — то есть мерил состав фикстуры, а не код
+    # (14.12.2026).
+    for name in ("schema_v27.sql", "schema_v126.sql", "schema_v389_instagram.sql",
+                 "schema_v392_instagram_templates.sql"):
         await pool.execute((root / name).read_text())
     await pool.execute("ALTER TABLE operation_queue ADD COLUMN scheduled_for TIMESTAMPTZ")
     await pool.execute("ALTER TABLE operation_queue ADD COLUMN pause_requested BOOLEAN NOT NULL DEFAULT FALSE")

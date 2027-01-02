@@ -28,6 +28,8 @@ from __future__ import annotations
 import os
 import re
 
+from tests.worker_source import worker_source
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
@@ -55,7 +57,7 @@ def _code(src: str, name: str) -> str:
 # ── Порог ────────────────────────────────────────────────────────────────────
 
 def test_inline_flood_threshold_is_configurable_and_bounded():
-    ow = _read("services/op_worker.py")
+    ow = worker_source()
     m = re.search(
         r'_FLOOD_INLINE_MAX_S = _int_env\("OP_FLOOD_INLINE_MAX_SEC", ([^,]+), ([^,]+), ([^)]+)\)',
         ow)
@@ -73,7 +75,7 @@ def test_inline_flood_threshold_is_configurable_and_bounded():
 
 def test_threshold_is_below_the_run_ceiling():
     """Иначе сон успеет съесть потолок прогона и оборвать операцию целиком."""
-    ow = _read("services/op_worker.py")
+    ow = worker_source()
     inline = eval(re.search(  # noqa: S307
         r'_FLOOD_INLINE_MAX_S = _int_env\("OP_FLOOD_INLINE_MAX_SEC", ([^,]+),', ow).group(1))
     ceiling = eval(re.search(  # noqa: S307
@@ -84,7 +86,7 @@ def test_threshold_is_below_the_run_ceiling():
 # ── Отложенный перезапуск ────────────────────────────────────────────────────
 
 def test_defer_releases_the_slot_by_returning_to_pending():
-    body = _fn(_read("services/op_worker.py"), "_defer_op_for_flood")
+    body = _fn(worker_source(), "_defer_op_for_flood")
     assert "status='pending'" in body
     assert "started_at=NULL" in body
     assert "scheduled_for = now() + make_interval(secs => $2)" in body
@@ -92,13 +94,13 @@ def test_defer_releases_the_slot_by_returning_to_pending():
 
 def test_defer_resets_progress_counter():
     """Иначе счётчик копится поверх прошлого прогона — класс «done > total»."""
-    body = _fn(_read("services/op_worker.py"), "_defer_op_for_flood")
+    body = _fn(worker_source(), "_defer_op_for_flood")
     assert "done_items=0" in body
 
 
 def test_defer_never_fails_the_operation():
     """Провалить операцию за назначенную Telegram паузу — наказание за правила."""
-    code = _code(_read("services/op_worker.py"), "_defer_op_for_flood")
+    code = _code(worker_source(), "_defer_op_for_flood")
     assert "status='failed'" not in code
     assert "_ACCT_WAIT_MAX_MIN" not in code, (
         "отсчёт «ждём свободные аккаунты» к флуд-паузе неприменим"
@@ -113,7 +115,7 @@ def test_defer_is_a_separate_path_from_fleet_wait():
     UPDATE), поэтому проверяем смысл: предел считается здесь, а закрытие
     делегируется финализатору, который пишет терминальный статус.
     """
-    src = _read("services/op_worker.py")
+    src = worker_source()
     fleet = _fn(src, "_requeue_op_no_accounts")
     assert "_ACCT_WAIT_MAX_MIN" in fleet
     assert "_finish_fleet_starved_op(" in fleet, (
@@ -129,12 +131,12 @@ def test_defer_is_a_separate_path_from_fleet_wait():
 
 
 def test_defer_explains_itself_to_the_owner():
-    body = _fn(_read("services/op_worker.py"), "_defer_op_for_flood")
+    body = _fn(worker_source(), "_defer_op_for_flood")
     assert "last_error=$3" in body, "причина отсрочки должна быть видна владельцу"
 
 
 def test_worker_honours_defer_seconds():
-    body = _fn(_read("services/op_worker.py"), "_run_op_task")
+    body = _fn(worker_source(), "_run_op_task")
     seg = body[body.index('if result.get("status") == "requeue":'):]
     seg = seg[:seg.index("return") + 20]
     assert '_defer_s = result.get("defer_s")' in seg
@@ -158,12 +160,12 @@ def test_worker_honours_defer_seconds():
 
 def test_short_flood_is_still_slept_through():
     """Перезапуск дороже, чем переждать короткую паузу на месте."""
-    body = _fn(_read("services/op_worker.py"), "_exec_mass_publish")
+    body = _fn(worker_source(), "_exec_mass_publish")
     assert "await asyncio.sleep(flood_wait + random.uniform(2, 8))" in body
 
 
 def test_long_flood_defers_instead_of_sleeping():
-    body = _fn(_read("services/op_worker.py"), "_exec_mass_publish")
+    body = _fn(worker_source(), "_exec_mass_publish")
     assert "if flood_wait > _FLOOD_INLINE_MAX_S:" in body
     seg = body[body.index("if flood_wait > _FLOOD_INLINE_MAX_S:"):]
     seg = seg[:seg.index("await asyncio.sleep(flood_wait")]
@@ -178,19 +180,19 @@ def test_long_flood_defers_instead_of_sleeping():
 
 def test_defer_waits_at_least_as_long_as_telegram_asked():
     """Защитные механизмы платформы не обходим: пауза выдерживается полностью."""
-    body = _fn(_read("services/op_worker.py"), "_exec_mass_publish")
+    body = _fn(worker_source(), "_exec_mass_publish")
     seg = body[body.index("if flood_wait > _FLOOD_INLINE_MAX_S:"):]
     seg = seg[:seg.index("await asyncio.sleep(flood_wait")]
     m = re.search(r'"defer_s": flood_wait \+ (\d+)', seg)
     assert m and int(m.group(1)) > 0, "отсрочка обязана быть НЕ короче назначенной паузы"
 
-    defer_body = _fn(_read("services/op_worker.py"), "_defer_op_for_flood")
+    defer_body = _fn(worker_source(), "_defer_op_for_flood")
     assert "max(1, int(wait_s))" in defer_body, "отсрочка не должна схлопываться в ноль"
 
 
 def test_flood_is_still_recorded_before_deferring():
     """Штраф аккаунту записывается в любом случае — иначе пейсинг не учится."""
-    body = _fn(_read("services/op_worker.py"), "_exec_mass_publish")
+    body = _fn(worker_source(), "_exec_mass_publish")
     idx_record = body.index("record_flood(")
     idx_defer = body.index("if flood_wait > _FLOOD_INLINE_MAX_S:")
     assert idx_record < idx_defer, "запись флуда обязана идти до отсрочки"
@@ -198,14 +200,14 @@ def test_flood_is_still_recorded_before_deferring():
 
 def test_resume_after_defer_does_not_duplicate_posts():
     """Отсрочка возобновляет операцию — без пропуска уже взятых целей это дубли."""
-    body = _fn(_read("services/op_worker.py"), "_exec_mass_publish")
+    body = _fn(worker_source(), "_exec_mass_publish")
     assert "_already_published = await completed_targets(pool, op_id)" in body
 
 
 # ── Общая обёртка ожидания флуда внутри прогона ──────────────────────────────
 
 def test_bounded_sleep_caps_at_the_threshold():
-    code = _code(_read("services/op_worker.py"), "bounded_flood_sleep")
+    code = _code(worker_source(), "bounded_flood_sleep")
     assert "min(want, float(_FLOOD_INLINE_MAX_S))" in code, (
         "сон обязан быть ограничен порогом, иначе обёртка ничего не даёт"
     )
@@ -216,7 +218,7 @@ def test_bounded_sleep_caps_at_the_threshold():
 
 def test_bounded_sleep_is_loud_when_it_truncates():
     """Урезанная пауза — решение, а не мелочь: оно должно быть видно в логах."""
-    code = _code(_read("services/op_worker.py"), "bounded_flood_sleep")
+    code = _code(worker_source(), "bounded_flood_sleep")
     assert "log.warning" in code
     assert "want > actual" in code
 
@@ -237,7 +239,7 @@ def test_bounded_sleep_math_is_right():
 
 def test_all_three_inter_item_sleeps_use_the_wrapper():
     """Эти три места спали всю флуд-паузу, останавливая весь прогон."""
-    src = _read("services/op_worker.py")
+    src = worker_source()
     for where in ("mass_publish", "gp_bot", "bulk_create_channels"):
         assert f'bounded_flood_sleep(\n' in src or f'"{where}"' in src, where
     assert src.count("bounded_flood_sleep(") >= 4, (

@@ -26,6 +26,14 @@ let INV_PARSE_RUN = null;   // предвыбранный parse_run_id при з
 // Пишется только при пустом поиске: под поисковым срезом это не флот.
 let INV_ACC_TOTAL = 0;
 
+// Пресеты безопасности инвайта — заполняют темп+батч+лимит на аккаунт разом
+// (инвайт — самая баноопасная операция; консервативные значения по умолчанию).
+const INVITE_PRESETS = [
+  {k:'safe',   t:'🛡️ Безопасный', pace:'slow',   batch:3,  perAcc:15},
+  {k:'normal', t:'⚖️ Обычный',    pace:'normal', batch:5,  perAcc:30},
+  {k:'fast',   t:'🚀 Быстрый',    pace:'fast',   batch:10, perAcc:50},
+];
+
 function buildInvitePresets() {
   const row = document.getElementById('invitePresetRow');
   if (!row || row.dataset.built) return;
@@ -272,7 +280,7 @@ async function openMassInvite() {
   const accsWrapEl = document.getElementById('massInviteAccsWrap');
   if (accsWrapEl) accsWrapEl.innerHTML =
     '<div style="font-size:var(--fs-sm);color:var(--hint)" id="massInviteAccsLoad">Загрузка аккаунтов…</div>';
-  accPickerSearchBox('massInviteAccsWrap', _invLoadAccs);
+  accPickerScoped('massInviteAccsWrap', _invLoadAccs);
   // Аккаунты и история по-прежнему грузятся параллельно: загрузку аккаунтов
   // запускаем, но не ждём — свои ошибки она разбирает сама.
   _invLoadAccs('');
@@ -297,7 +305,8 @@ async function openMassInvite() {
         <div class="row-ico" style="background:var(--bg-blue-16)">📨</div>
         <div class="row-body">
           <div class="row-name">${esc(o.label||'mass_invite')}</div>
-          <div class="row-val"><span class="badge ${bc}">${bl}</span> · ${o.done_items||0}/${o.total_items||0}</div>
+          <div class="row-val"><span class="badge ${bc}">${bl}</span> · ${o.done_items||0}/${o.total_items||0}${_invRunTail(o)}</div>
+          ${_invRunErr(o)}
           ${o.status==='running'?`<div class="prog" style="margin-top:4px"><div class="prog-fill" style="width:${pct}%"></div></div>`:''}
         </div>
       </div>`;
@@ -307,6 +316,26 @@ async function openMassInvite() {
       errRu(opsD.reason, 'Проверьте связь и повторите'),
       {label:'↺ Повторить', fn:retryCall('openMassInvite')}));
   }
+}
+
+// Когда запуск был. История инвайтов показывала только «сделано из общего», и
+// вчерашний запуск нельзя было отличить от позавчерашнего: владелец решает по
+// ней, гнать ли ещё, а без времени это гадание. Время берём завершения, а пока
+// операция идёт — создания; нет ни того ни другого — молчим.
+function _invRunTail(o) {
+  const at = o.finished_at || o.created_at;
+  return at ? ' · ' + esc(dt(at)) : '';
+}
+
+// Сколько целей упало. Операция со статусом «готово» могла не добрать половину
+// приглашений, и такие запуски самые дорогие: выглядят законченными. Счётчик
+// приходит с сервера (err_cnt), экран его не считает и при null молчит, а не
+// печатает ноль.
+function _invRunErr(o) {
+  const n = Number(o.err_cnt || 0);
+  if (!(n > 0)) return '';
+  return '<div class="row-val" style="color:var(--danger)">⚠️ не прошло целей: '
+    + num(n) + ' · откройте, чтобы увидеть причины</div>';
 }
 
 // Темп, способ, режим объёма, лимиты и текст ссылки — с прошлого УДАЧНОГО
@@ -622,6 +651,13 @@ async function loadInviteAudienceSize() {
       if (b.opted_out) drop.push(`в реестре «не приглашать»: ${num(b.opted_out)}`);
       if (b.repeats) drop.push(`повторы в списке: ${num(b.repeats)}`);
       if (drop.length) html += ` · пойдёт в прогон: <b>${num(fresh)}</b><div style="font-size:var(--fs-sm);color:var(--hint);margin-top:2px">Отсеются — ${drop.join(', ')}</div>`;
+      // Просил не писать, но в реестре его нет: реестр наполняет тап оператора,
+      // а просьба осталась словами в переписке. Инвайт — самая баноопасная
+      // операция, и приглашение такому человеку кончается жалобой. Запрета
+      // нет: решает владелец, но знать он должен ДО запуска.
+      if (b.asked_stop_note) {
+        html += `<div style="color:var(--orange);margin-top:4px">⚠️ ${esc(b.asked_stop_note)}</div>`;
+      }
       if (!fresh) {
         html += `<div style="color:var(--orange);margin-top:4px">⚠️ Новых для этого канала нет — все уже приглашались или стоят в реестре «не приглашать». Соберите свежую аудиторию.</div>`;
       }
@@ -681,8 +717,27 @@ async function loadInvitePreflight(audience) {
     const warns = (d.warnings||[]).map(w =>
       `<div style="margin-top:4px;padding:6px 8px;background:var(--card-2,rgba(255,180,0,.08));border-radius:8px;line-height:1.4">${esc(w)}</div>`
     ).join('');
+    // ВЕРДИКТ, а не ещё одно число. Сервер считает `can_launch`, и при нуле
+    // пригодных аккаунтов экран показывал только «Пригодно аккаунтов: 0» среди
+    // пяти других чисел: владелец нажимал «Запустить» и узнавал об этом из
+    // отказа. Причину называем по тем же счётчикам, а запуску не мешаем —
+    // предстартовая проверка не предохранитель (отказ придёт с сервера).
+    let verdict = '';
+    if (d.can_launch === false) {
+      const why = !a.total
+        ? 'Аккаунтов нет вовсе — добавьте хотя бы один.'
+        : (a.quarantined && a.quarantined >= (a.total - (a.proxy_broken || 0)))
+          ? 'Все аккаунты под риск-пульсом — дайте им отдохнуть и вернитесь.'
+          : (a.proxy_broken
+            ? 'У пригодных аккаунтов битые прокси — почините прокси или снимите привязку.'
+            : 'Ни один аккаунт не годится для инвайта прямо сейчас.');
+      verdict = '<div style="margin-top:6px;padding:7px 9px;border-radius:8px;line-height:1.4;'
+        + 'background:rgba(255,80,80,.10);color:var(--red)">🚫 <b>Запускать нечем.</b> '
+        + esc(why) + '</div>';
+    }
     el.innerHTML =
-      `<div style="line-height:1.5">${parts.join(' · ')}` + (passLine?` · ${passLine}`:'') + `</div>` + warns;
+      `<div style="line-height:1.5">${parts.join(' · ')}` + (passLine?` · ${passLine}`:'') + `</div>`
+      + verdict + warns;
   } catch (e) {
     // Запуску не мешаем (проверка не предохранитель), но пустота читалась
     // как «проверка прошла»: предстартовые предупреждения — единственное
@@ -770,7 +825,12 @@ async function submitMassInvite() {
     }
   }
   const checked = [...document.querySelectorAll('#massInviteAccsWrap input[type=checkbox]:checked')].map(c=>parseInt(c.value));
-  if (checked.length) body.account_ids = checked;
+  // Над списком можно выбрать всю экосистему: тогда сервер берёт все её живые
+  // аккаунты (account_select), а отметки ниже не учитываются.
+  const E = accPickerEco('massInviteAccsWrap'), _ecoN = E.eco ? E.n : -1;
+  if (E.err) { errEl.textContent = E.err; return; }
+  if (_ecoN > 0) Object.assign(body, accPickerPayload('massInviteAccsWrap', checked));
+  else if (checked.length) body.account_ids = checked;
   body.pace = document.getElementById('massInvitePace').value;
   const _b = document.getElementById('massInviteBatch').value.trim();
   const _m = document.getElementById('massInviteMax').value.trim();
@@ -839,9 +899,10 @@ async function submitMassInvite() {
   // Без отметок инвайтит ВЕСЬ подходящий флот — его размер знает сервер
   // (INV_ACC_TOTAL), а не чекбоксы на экране: их не больше одной страницы.
   const _allBoxes = document.querySelectorAll('#massInviteAccsWrap input[type=checkbox]');
-  const _accN = checked.length || INV_ACC_TOTAL || _allBoxes.length;
+  const _accN = _ecoN > 0 ? _ecoN : (checked.length || INV_ACC_TOTAL || _allBoxes.length);
   const _accLine = _accN
-    ? '\nАккаунтов-инвайтеров: '+_accN+(checked.length ? ' (отмечены вами)' : ' — весь подходящий флот')+'.'
+    ? '\nАккаунтов-инвайтеров: '+_accN+(_ecoN > 0 ? ' (все живые аккаунты экосистемы)'
+        : checked.length ? ' (отмечены вами)' : ' — весь подходящий флот')+'.'
     : '';
   if (!(await askConfirm('Запустить массовый инвайт в «'+group+'»?\nТемп: '+_paceLbl+'.'+_tgtLine+_accLine+_warn+_opWarn+invPrelaunchConfirmLine()+'\n\nСовет: начните с малого лимита на аккаунт, проверьте результат в истории, затем масштабируйте.'))) return;
   const btn = document.getElementById('massInviteBtn');
@@ -969,6 +1030,21 @@ let INV_OPTOUT = [], INV_OPTOUT_TOTAL = 0;
 // Отдельной функцией, а не setTimeout прямо в onclick: сторож
 // tests/test_no_dead_onclick_handlers требует именованную открывашку, и он
 // прав — по имени видно, что делает кнопка.
+// Дверь в реестр ОТТУДА, где отказ и ставят. Реестр живёт раскрывашкой на
+// экране массового инвайта, и это было его единственное место: экран лидов
+// обещал «снять отметку можно в разделе отказов», а раздела, который можно
+// открыть, не было вовсе — оператор искал его глазами по восьмидесяти
+// разделам. Отказ же ставят из переписки, из доски и из лидов.
+async function openOptOutRegistry() {
+  await openMassInvite();
+  const box = document.getElementById('invOptoutList');
+  const det = box && box.closest('details');
+  if (!det) { toast('⚠️ Реестр отказов не найден на экране инвайта'); return; }
+  det.open = true;
+  loadInviteOptout();
+  det.scrollIntoView({block: 'center'});
+}
+
 function invOptoutOpen() {
   setTimeout(loadInviteOptout, 0);
 }
@@ -989,7 +1065,9 @@ async function loadInviteOptout(more) {
   txt('invOptoutCnt', INV_OPTOUT_TOTAL ? num(INV_OPTOUT_TOTAL) + ' '
       + plural(INV_OPTOUT_TOTAL, 'цель', 'цели', 'целей') : 'пуст');
   if (!INV_OPTOUT.length) {
-    box.innerHTML = '<div style="font-size:var(--fs-sm);color:var(--hint)">Реестр пуст — никого не исключаем.</div>';
+    box.innerHTML = '<div style="font-size:var(--fs-sm);color:var(--hint)">Реестр пуст — '
+      + 'никого не исключаем.</div><div id="invOptoutCand"></div>';
+    loadOptoutCandidates();
     return;
   }
   box.innerHTML = '<div class="lst">' + INV_OPTOUT.map(r =>
@@ -999,7 +1077,73 @@ async function loadInviteOptout(more) {
     + '<div class="row-val" style="color:var(--hint)">добавлено ' + ago(r.created_at) + '</div>'
     + '</div><button class="btn btn-s" style="flex:0 0 auto;font-size:var(--fs-sm);padding:6px 10px" '
     + 'onclick="removeInviteOptout(\'' + escJs(r.target) + '\', this)">✖️ Убрать</button></div>').join('')
-    + '</div>' + moreBtn(INV_OPTOUT.length, INV_OPTOUT_TOTAL, 'loadInviteOptout(true)');
+    + '</div>' + moreBtn(INV_OPTOUT.length, INV_OPTOUT_TOTAL, 'loadInviteOptout(true)')
+    + '<div id="invOptoutCand"></div>';
+  loadOptoutCandidates();
+}
+
+// Просьбу «больше не пишите» продукт уже замечает в переписке и считает перед
+// запуском, но внести человека в реестр можно было, только открыв его
+// разговор. Здесь они списком, рядом с самим реестром: тап — и он в реестре.
+// Пустой список не молчит: говорит, сколько разговоров осмотрено.
+async function loadOptoutCandidates() {
+  const box = document.getElementById('invOptoutCand');
+  if (!box) return;
+  box.innerHTML = '<div style="font-size:var(--fs-sm);color:var(--hint);margin-top:10px">'
+    + 'Смотрю, кто просил не писать…</div>';
+  let d;
+  try {
+    d = await api('/api/miniapp/invite/optout/candidates');
+  } catch (e) {
+    box.innerHTML = errHtml(errRu(e, 'Не посмотрели, кто просил не писать'),
+                            'loadOptoutCandidates()');
+    return;
+  }
+  const items = listOf(d, 'items');
+  const scanned = Number(d.scanned || 0);
+  if (!items.length) {
+    box.innerHTML = '<div style="font-size:var(--fs-sm);color:var(--hint);margin-top:10px">'
+      + 'Среди последних ' + num(scanned) + ' '
+      + plural(scanned, 'разговора', 'разговоров', 'разговоров')
+      + ' просьб «больше не пишите» не нашлось.</div>';
+    return;
+  }
+  box.innerHTML = '<div class="sec" style="margin-top:10px">Похоже, просили не писать</div>'
+    + '<div style="font-size:var(--fs-sm);color:var(--hint);padding:0 4px 6px">Осмотрены '
+    + 'последние ' + num(scanned) + ' разговоров, по последней реплике. В реестре их '
+    + 'нет — значит, рассылки и приглашения к ним пойдут.</div>'
+    + '<div class="lst">' + items.map(function (r, i) {
+      // Номера может не быть вовсе (разговор без него приходит из старых
+      // записей): «ID undefined» человек читает как поломку, а не как
+      // безымянного собеседника.
+      const pid = Number(r.peer_user_id || 0);
+      const nm = r.name || (r.username ? '@' + r.username
+                : (pid ? 'ID ' + pid : 'Без имени'));
+      return '<div class="row" id="invCand' + i + '"><div class="row-body">'
+        + '<div class="row-name">' + esc(nm) + '</div>'
+        + '<div class="row-val wrap" style="color:var(--hint)">«'
+        + esc(String(r.last_text || '')) + '»</div></div>'
+        + '<button class="btn btn-s" style="flex:0 0 auto;font-size:var(--fs-sm);'
+        + 'padding:6px 10px" onclick="optoutCandidate(' + Number(r.peer_user_id)
+        + ',' + i + ')">🚫 В реестр</button></div>';
+    }).join('') + '</div>';
+}
+
+async function optoutCandidate(pid, i) {
+  const row = document.getElementById('invCand' + i);
+  const btn = row && row.querySelector('button');
+  if (btn) { btn.disabled = true; btn.textContent = '⏳'; }
+  try {
+    // Та же дверь, что у ручного ввода: отдельной её заводить незачем.
+    await api('/api/miniapp/invite/optout/add', {method: 'POST',
+      body: JSON.stringify({targets: String(Number(pid)),
+                            reason: 'просил не писать в переписке'})});
+    toast('🚫 Внесён в реестр — рассылки и приглашения его обойдут');
+    loadInviteOptout();
+  } catch (e) {
+    if (btn) { btn.disabled = false; btn.textContent = '🚫 В реестр'; }
+    toast('⚠️ ' + errRu(e, 'Не удалось внести в реестр'));
+  }
 }
 
 async function addInviteOptout() {
@@ -1048,6 +1192,10 @@ async function removeInviteOptout(target, el) {
 // 0 — открыть, 1 — сводка и отчёт, 2 — загрузить базу, 3 — разослать ботом,
 // 4 — остаток в инвайт флотом, 5 — согласия из подписчиков бота,
 // 6 — ЛС от выбранных аккаунтов флота, 7 — выбрать все аккаунты.
+// Сколько человек достанет бот — из сводки, чтобы подтверждение рассылки
+// называло масштаб. null = сводки ещё не было.
+var _INV_CONSENT_VIA_BOT = null;
+
 async function invConsent(act) {
   const $ = id => document.getElementById(id);
   if (act === 0) {
@@ -1066,6 +1214,7 @@ async function invConsent(act) {
       box.innerHTML = errHtml(errRu(e, 'Сводка не посчиталась'), 'invConsent(1)');
       return;
     }
+    _INV_CONSENT_VIA_BOT = Number(d.via_bot) || 0;
     const f = d.fleet || {};
     box.innerHTML = '<div style="font-size:var(--fs-sm);line-height:1.6">' + esc(
       'В базе ' + num(d.total) + ': ботом ' + num(d.via_bot) + ', флотом ' + num(d.via_fleet)
@@ -1082,7 +1231,7 @@ async function invConsent(act) {
     const sel = $('invConsentBot');
     if (sel && !sel.options.length) {
       try {
-        const b = await api('/api/miniapp/bots');
+        const b = await api('/api/miniapp/bots?limit=' + BOT_PICK_LIMIT);
         sel.innerHTML = listOf(b, 'bots').map(x => '<option value="' + x.bot_id + '">@' + esc(x.username || x.bot_id) + '</option>').join('');
       } catch (e) { /* без списка ботов сводка всё равно полезна */ }
     }
@@ -1107,7 +1256,15 @@ async function invConsent(act) {
   } else if (act === 3) {
     const chat = ($('massInviteGroup').value || '').trim();
     if (!chat) { toast('❗ Укажите группу или канал в поле выше'); return; }
-    if (!await askConfirm('Разослать приглашение всем подписчикам ботов из базы согласий?')) return;
+    // Масштаб, а не только намерение: это ЛС живым людям, и «всем» без числа
+    // не даёт отличить двадцать человек от двадцати тысяч. Число берём из
+    // сводки (`via_bot` — ровно те, кого достанет бот), её ручка уже
+    // посчитала; нет сводки — честно говорим, что число неизвестно.
+    const _n = _INV_CONSENT_VIA_BOT;
+    const _scale = _n == null ? 'из базы согласий (число уточняется)'
+      : num(_n) + ' ' + plural(_n, 'человеку', 'людям', 'людям') + ' из базы согласий';
+    if (_n === 0) { toast('Ботом достать некого: в базе нет его подписчиков'); return; }
+    if (!await askConfirm('Разослать приглашение ' + _scale + '?\n\nСообщение уйдёт в личку от вашего бота.')) return;
     try {
       d = await api('/api/miniapp/invite/consent/campaign', {method: 'POST', body: JSON.stringify({
         chat, bot_id: $('invConsentBot').value, text: $('invConsentText').value})});
@@ -1144,4 +1301,92 @@ async function invConsent(act) {
     return;
   }
   invConsent(1);
+}
+
+// Быстрое действие с экрана канала: тот же запуск, что и обычный «Массовый
+// инвайт», только группа уже подставлена — не нужно искать канал заново.
+async function openMassInviteForChannel(chId) {
+  const c = CUR_CHANNELS.find(x=>x.channel_id==chId);
+  await openMassInvite();  // сбрасывает поля — заполняем ПОСЛЕ
+  const g = document.getElementById('massInviteGroup');
+  // Подставляем ПРИГОДНОЕ для инвайта: @username, иначе инвайт-ссылку. Голый
+  // числовой id инвайту бесполезен (его не разрезолвить) — именно из-за него
+  // в поле появлялись «цифры». Ссылку берём с бэка (у приватных/без @).
+  let ref = (c && c.username) ? '@'+c.username : '';
+  if (g) g.value = ref || 'Получаю ссылку…';
+  if (!ref) {
+    try {
+      const r = await api('/api/miniapp/channel/'+chId+'/invite_link');
+      if (r && r.invite_link) ref = r.invite_link;
+    } catch(_) {}
+    // Последний фолбэк — id в формате -100…, который аккаунт-админ разрешает.
+    if (!ref) ref = '-100' + String(chId).replace(/^-?100/, '');
+    if (g) g.value = ref;
+  }
+  checkInviteRights();
+  // Канал из своего списка — сразу показываем готовность флота: кто в канале,
+  // кто админ, кому нужно вступить. Раньше она шла только по кнопке, и экран
+  // выглядел так, будто флот не виден вовсе.
+  loadFleetReadiness();
+  toast(ref.startsWith('@')||ref.startsWith('http')
+    ? '🎯 Канал подставлен — выберите источник аудитории и запустите'
+    : '🎯 Канал подставлен по ID (у него нет @ и ссылки) — проверьте права аккаунта');
+}
+
+// Проверка прав ДО запуска: есть ли аккаунт-админ целевого чата, способный
+// раздать право приглашать. Живой Telegram-вызов → только по blur поля группы.
+let _rightsT = null;
+function checkInviteRights() {
+  const g = document.getElementById('massInviteGroup');
+  const el = document.getElementById('massInviteRights');
+  if (!g || !el) return;
+  const group = g.value.trim();
+  if (!group) { el.innerHTML=''; return; }
+  clearTimeout(_rightsT);
+  el.innerHTML = '<span style="color:var(--hint)">Проверяю права в чате…</span>';
+  _rightsT = setTimeout(async () => {
+    try {
+      // Отмеченные аккаунты уходят в проверку первыми: живьём проверяется
+      // горсть, и без подсказки владельца его аккаунт-админ мог в неё не попасть.
+      const _tk = [...document.querySelectorAll('#massInviteAccsWrap input[type=checkbox]:checked')]
+        .map(c=>parseInt(c.value)).filter(n=>!isNaN(n));
+      const d = await api('/api/miniapp/invite/rights_check?group=' + encodeURIComponent(group)
+        + (_tk.length ? '&account_ids=' + _tk.join(',') : ''));
+      const _sc = d.scanned || d.usable || 0, _fl = d.fleet || _sc;
+      const _ofAll = _fl > _sc ? ` из ${num(_fl)}` : '';
+      const _pickHint = _fl > _sc
+        ? ' Проверены не все: отметьте ниже аккаунт, который админ этого чата, и проверка пойдёт с него.'
+        : '';
+      const box = (bg, col, html) => `<div style="padding:7px 9px;background:${bg};border-left:3px solid ${col};border-radius:8px;line-height:1.4">${html}</div>`;
+      if (d.has_promoter) {
+        el.innerHTML = box('rgba(52,211,153,.10)', 'var(--green)',
+          `<span style="color:var(--green)">✓ Есть аккаунт-админ${d.promoter_label?' ('+esc(d.promoter_label)+')':''}</span> — право приглашать раздастся остальным автоматически.`
+          + `<div style="margin-top:6px"><button class="btn btn-p" style="padding:5px 10px;font-size:var(--fs-sm)" onclick="massInviteGrantAdmin()">🛡 Выдать право приглашать всем сейчас</button></div>`);
+      } else if (d.has_inviter) {
+        el.innerHTML = box('rgba(251,191,36,.10)', 'var(--orange)',
+          `⚠️ Есть аккаунт с правом приглашать, но нет админа с правом «Назначать администраторов» — остальные инвайтеры право <b>не получат</b>. Сделайте один аккаунт админом чата с этим правом, чтобы работал весь флот.`);
+      } else if (!d.usable) {
+        el.innerHTML = box('rgba(248,113,113,.10)', 'var(--red)', '⚠️ Нет доступных аккаунтов для проверки.');
+      } else if (!d.checked) {
+        // Ни один аккаунт не ответил о правах: не в чате или не подключился.
+        // Это НЕ «админа нет» — проверить было некому.
+        el.innerHTML = box('rgba(251,191,36,.10)', 'var(--orange)',
+          `⚠️ Права проверить не удалось: ни один из ${num(_sc)}${_ofAll} проверенных аккаунтов не состоит в чате или не подключился. Нажмите «Вступить всеми», затем проверьте готовность флота.`);
+      } else {
+        el.innerHTML = box('rgba(248,113,113,.10)', 'var(--red)',
+          `⚠️ Среди проверенных аккаунтов (${num(_sc)}${_ofAll}) нет админа этого чата. Инвайтеры <b>вступят, но не смогут приглашать</b>. Сделайте один свой аккаунт админом чата с правом «Назначать администраторов» и включите его в операцию.${_pickHint}`);
+      }
+    } catch (e) {
+      // Пустота здесь обходилась дороже всего: владелец читал её как
+      // «права в порядке» и запускал инвайт флотом без админа — аккаунты
+      // вступают, приглашать не могут, а Telegram видит заход толпы.
+      // Запуску не мешаем (проверка не предохранитель), но молчать нельзя.
+      el.innerHTML = '<div style="padding:7px 9px;background:rgba(251,191,36,.10);'
+        + 'border-left:3px solid var(--orange);border-radius:8px;line-height:1.4">'
+        + '⚠️ Права в чате проверить не удалось: ' + esc(errRu(e, 'ответ не пришёл'))
+        + '. Запуск не заблокирован, но админа среди инвайтеров никто не '
+        + 'подтвердил. <button class="btn btn-s" onclick="checkInviteRights()">'
+        + 'Проверить снова</button></div>';
+    }
+  }, 400);
 }

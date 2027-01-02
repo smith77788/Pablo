@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -51,7 +52,9 @@ def test_panel_reads_and_controls_on_a_real_schema():
     async def go():
         pool = await _pool()
         try:
-            pending = await _op(pool, OWNER, "pending")
+            pending = await _op(
+                pool, OWNER, "pending", scheduled_for=datetime.now(timezone.utc) + timedelta(minutes=5)
+            )
             waiting = await _op(pool, OWNER, "waiting_approval", requires_approval=True)
             running = await _op(pool, OWNER, "running")
             foreign = await _op(pool, STRANGER, "pending")

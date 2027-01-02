@@ -157,7 +157,7 @@ def test_http_postgres_zip_and_sdk(monkeypatch, tmp_path):
             for table in ('managed_bots', 'auto_replies', 'funnels', 'workflow_definitions',
                           'automation_rules', 'bot_sales_personas', 'experiments', 'auto_funnels',
                           'bot_flood_config', 'scheduled_broadcasts', 'bot_deep_links',
-                          'mirror_bots', 'bot_widgets', 'operation_queue'):
+                          'mirror_bots', 'bot_widgets', 'operation_queue', 'sales_persona_extra'):
                 await pool.execute(f'CREATE TABLE {table} (LIKE public.{table} INCLUDING DEFAULTS)')
             await pool.execute("INSERT INTO managed_bots(bot_id,added_by,token,username,first_name) "
                                "VALUES (12345,42,'12345:DO_NOT_EXPORT_TOKEN','test_bot','Тест'),"

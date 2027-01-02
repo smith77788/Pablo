@@ -19,8 +19,9 @@ def setup_routes(app: web.Application, pool) -> None:
     """Регистрирует маршруты на общем приложении мини-аппа."""
     # Общие помощники живут в mini_app_api, а он импортирует этот модуль —
     # импорт сверху дал бы цикл. К моменту вызова mini_app_api уже загружен.
+    from services import owner_reason as _owner_reason
     from services.mini_app_api import (
-        _BAD_BODY, _INTERNAL_ERROR, _err, _get_uid, _json_resp, _list_limit,
+        _BAD_BODY, _err, _get_uid, _json_resp, _list_limit,
         _page_meta, log, bad_body_response, _list_offset,
     )
     from services.security import validate_integer
@@ -46,9 +47,10 @@ def setup_routes(app: web.Application, pool) -> None:
                    VALUES($1,$2,TRUE)
                    ON CONFLICT(owner_id) DO UPDATE SET auto_reoptimize=$2""",
                 uid, enabled)
-        except Exception:
+        except Exception as exc:
             log.exception("reopt_setting uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(
+                exc, fallback="Настройка переоптимизации не сохранена.")
         return _json_resp({"ok": True, "enabled": enabled})
 
     async def ranking_track(request: web.Request) -> web.Response:
@@ -138,7 +140,10 @@ def setup_routes(app: web.Application, pool) -> None:
             # Потолок обязан быть назван: экран истории показывает последние
             # замеры, и без итога «30 из 200» выглядит как все двести.
             total = await count_position_history(pool, uid, kw_id)
-            return _json_resp({'history': history,
+            # Идёт ли по слову автопроверка: экран истории даёт её выключить.
+            active = await pool.fetchval(
+                "SELECT is_active FROM tracked_keywords WHERE id=$1 AND owner_id=$2", kw_id, uid)
+            return _json_resp({'history': history, 'is_active': active,
                                'page': _page_meta(offset, limit, len(history), total)})
         except Exception:
             log.exception("ranking_history uid=%s", uid)
@@ -268,7 +273,42 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_post("/api/miniapp/ranking/check", ranking_check_now)
     app.router.add_post("/api/miniapp/ranking/untrack", ranking_untrack)
     app.router.add_post("/api/miniapp/ranking/record", ranking_record)
+    async def ranking_keyword_active(request: web.Request) -> web.Response:
+        """Пауза автопроверки слова (в боте: «⏸/▶» у слова в «Рейтинге»).
+
+        Слово на паузе остаётся в списке с историей, но фоновый обход
+        (ranking_checker._check_all берёт только is_active) его не проверяет
+        и аккаунты на него не тратит.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        kw_id = validate_integer(request.match_info.get('keyword_id'), min_val=1)
+        if not kw_id:
+            return _err("Неверный идентификатор ключевого слова", 400)
+        try:
+            body = await request.json()
+        except Exception as exc:  # noqa: BLE001 — разбор тела
+            _bad = bad_body_response(request, exc)
+            if _bad is not None:
+                return _bad
+            return _err(_BAD_BODY, 400)
+        active = body.get("active") if isinstance(body, dict) else None
+        if not isinstance(active, bool):
+            return _err("Укажите, включить проверку или поставить на паузу", 400)
+        try:
+            row = await pool.fetchval(
+                "UPDATE tracked_keywords SET is_active=$3 WHERE id=$1 AND owner_id=$2 RETURNING is_active",
+                kw_id, uid, active)
+        except Exception:  # noqa: BLE001 — граница маршрута
+            log.exception("ranking_keyword_active uid=%s kw=%s", uid, kw_id)
+            return _err("Не удалось изменить проверку слова", 500)
+        if row is None:
+            return _err("Слово не найдено", 404)
+        return _json_resp({"ok": True, "is_active": bool(row)})
+
     app.router.add_get("/api/miniapp/ranking/history/{keyword_id}", ranking_history)
+    app.router.add_post("/api/miniapp/ranking/keyword/{keyword_id}/active", ranking_keyword_active)
     # 29.11.2026 удалены четыре пути без двери: GET /ranking/positions,
     # /ranking/alerts, /ranking/stats (каждый — подмножество свода, который
     # экран и читает) и POST /ranking/track (алиас того же обработчика, что
@@ -333,9 +373,10 @@ def setup_routes(app: web.Application, pool) -> None:
                 "items": items,
                 "page": _page_meta(offset, limit, len(items), int(total or 0)),
             })
-        except Exception:
+        except Exception as exc:
             log.exception("ranking_search_events uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(
+                exc, fallback="Не удалось прочитать события поиска.")
 
     app.router.add_get("/api/miniapp/ranking", ranking_overview)
     app.router.add_get("/api/miniapp/ranking/search_events", ranking_search_events)

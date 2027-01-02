@@ -221,6 +221,6 @@ def test_every_exit_leads_into_the_mini_app():
     assert 'reply_markup=_exit_kb(res.get("contact_id"))' in ic
     assert '"obj:crm.today"' in ic and 'f"obj:contacts.{contact_id}"' in ic
     sc = _read("bot", "handlers", "share_cards.py")
-    assert "#obj:crm.today" in sc and "_crm_app_button()" in sc
+    assert '"obj:crm.today"' in sc and "_crm_app_button()" in sc
     fm = _read("mini_app", "screens", "find_mine.js")
     assert "crm:        id => (id === 'today' ? openAutopilot() : openCrmClient(id))" in fm

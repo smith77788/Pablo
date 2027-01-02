@@ -15,14 +15,18 @@ import re
 
 from aiohttp import web
 
+from services.broadcaster import BROADCAST_SEGMENTS as _CANON_SEGMENTS
+
 LIST_MAX = 100
-# Аудитории рассылки — те же, что у рассылки текста (mini_app_broadcast).
-BROADCAST_SEGMENTS = {
-    "all": "",
-    "active_7d": " AND last_seen >= now() - interval '7 days'",
-    "active_30d": " AND last_seen >= now() - interval '30 days'",
-    "inactive_14d": " AND (last_seen IS NULL OR last_seen < now() - interval '14 days')",
-}
+# Аудитории рассылки виджета — ТА ЖЕ таблица, что у рассылки текста, а не её
+# копия. Копия здесь лежала со словами «те же, что у рассылки текста», и
+# именно про такую копию предупреждает докстринг `broadcaster`: поправь порог
+# «спящих» в одном месте, и «Спящие» в продукте станут двумя разными
+# аудиториями — у рассылки текста одной, у рассылки виджета другой. Ключ
+# «all» добавляем здесь: канонная таблица его не держит, потому что остальные
+# её читатели берут пустое условие через `.get(segment, "")`, а этой ручке
+# нужно отличать «вся аудитория» от неизвестного ключа.
+BROADCAST_SEGMENTS = {"all": "", **_CANON_SEGMENTS}
 _CHAT_USERNAME = re.compile(r"^@[A-Za-z][A-Za-z0-9_]{3,31}$")
 _CHAT_ID = re.compile(r"^-?\d{1,20}$")
 
@@ -56,8 +60,9 @@ def setup_routes(app: web.Application, pool) -> None:
     from services import bot_widget_runtime as rt
     from services import operation_bus as _obus
     from services import bot_widgets as bw
+    from services import owner_reason as _owner_reason
     from services.mini_app_api import (
-        _INTERNAL_ERROR, _err, _get_uid, _json_resp, bad_body_response, log,
+        _err, _get_uid, _json_resp, bad_body_response, log,
     )
     from services.security import validate_integer
 
@@ -147,9 +152,10 @@ def setup_routes(app: web.Application, pool) -> None:
             total = await pool.fetchval(
                 "SELECT COUNT(*) FROM bot_widgets w JOIN managed_bots mb ON mb.bot_id=w.bot_id "
                 "WHERE w.owner_id=$1 AND mb.added_by=$1", uid)
-        except Exception:
+        except Exception as exc:
             log.exception("widget_list uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(
+                exc, fallback="Не удалось прочитать список виджетов.")
         items = [_view(dict(r), r["votes"]) for r in rows]
         return _json_resp({"items": items, "total": int(total or 0),
                            "has_more": offset + len(items) < int(total or 0)})
@@ -312,9 +318,10 @@ def setup_routes(app: web.Application, pool) -> None:
             total = int(await pool.fetchval(
                 "SELECT COUNT(*) FROM bot_users WHERE bot_id=$1 AND is_active=true "
                 "AND is_blocked=false AND suspect=false" + seg_sql, row["bot_id"]) or 0)
-        except Exception:
+        except Exception as exc:
             log.exception("widget_broadcast count uid=%s wid=%s", uid, row["id"])
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(
+                exc, fallback="Не удалось посчитать получателей виджета.")
         if not total:
             return _err("Некому отправлять: у бота нет активных подписчиков в этой аудитории", 400)
         text = f"🧩 Виджет: {row['title']}"[:200]

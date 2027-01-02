@@ -95,12 +95,12 @@ def _secure_value(value):
     return isinstance(value, str) and bool(_SECRET_VALUE.fullmatch(value))
 
 
-def _auth_url(state, callback_uri):
+def _auth_url(state, callback_uri, extra_scopes=()):
     return _AUTHORIZE_URL + '?' + urlencode({
         'client_id': os.getenv('INSTAGRAM_OAUTH_CLIENT_ID', '').strip(),
         'redirect_uri': callback_uri,
         'response_type': 'code',
-        'scope': ','.join(_SCOPES),
+        'scope': ','.join((*_SCOPES, *extra_scopes)),
         'state': state,
         'force_reauth': 'true',
     })
@@ -122,7 +122,12 @@ async def create_authorization(pool, owner_id):
             (state_hash,browser_hash,owner_id,client_id,redirect_uri)
             VALUES ($1,$2,$3,$4,$5)''', _hash(state), _hash(browser), int(owner_id),
                            os.getenv('INSTAGRAM_OAUTH_CLIENT_ID', '').strip(), uri)
-    return _auth_url(state, uri), state, browser
+    # Администратор платформы подключает страницу агента Infragram: ей нужно ещё
+    # право публиковать посты (services/platform_instagram). Остальным — как раньше.
+    from services import platform_acquisition, platform_instagram
+    extra = (platform_instagram.PUBLISH_SCOPES
+             if platform_acquisition.is_platform_owner(owner_id) else ())
+    return _auth_url(state, uri, extra), state, browser
 
 
 async def claim_authorization(pool, state, browser):

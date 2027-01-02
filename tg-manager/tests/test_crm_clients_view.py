@@ -408,7 +408,7 @@ def test_card_history_shows_stage_changes_with_touches():
     body = src[src.index("async def get_stage_history"):src.index("async def crm_summaries")]
     assert "NOT backfilled" in body, "восстановленные переходы показаны с выдуманной датой"
     assert "deal_kind = 'contact'" in body and "owner_id = $1" in body
-    assert "get_stage_history" in _read("services/mini_app_uch.py")
+    assert "get_stage_history" in _read("services/crm_card.py")
     kit = _kit()
     assert "deal.history" in kit and "'Этап: '" in kit
     assert crm_engine.STAGE_LABELS["lost"] == "Проиграно"
@@ -458,3 +458,13 @@ def test_summary_shows_forecast_from_history():
     fn = kit[kit.index("async function forecast()"):kit.index("function summary(")]
     assert "/api/miniapp/crm/funnel_analytics" in fn and "forecast_by_currency" in fn
     assert "query.set('cold', '1')" in kit
+
+
+def test_history_rewinds_the_deal():
+    """Перемотка сделки: путь в днях, самая долгая пауза и паузы в ленте — по датам, без ИИ."""
+    kit = open(os.path.join(ROOT, "mini_app", "screens", "crm_clients.js"), encoding="utf-8").read()
+    assert "Самый длинный интервал" in kit and "crm-pause" in kit
+    assert "По показанным событиям" in kit and "Недостаточно дат" in kit
+    assert "acts.slice(0, 10)" in kit  # в ленте по-прежнему десять последних
+    css = open(os.path.join(ROOT, "mini_app", "crm_look.css"), encoding="utf-8").read()
+    assert ".crm-pause-top" in css

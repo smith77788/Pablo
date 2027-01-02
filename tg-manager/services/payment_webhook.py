@@ -289,7 +289,8 @@ def make_app(pool: asyncpg.Pool, bot: Bot, role: str = "all") -> web.Application
 
         for admin_id in admin_ids:
             try:
-                await bot.send_message(admin_id, text, parse_mode="HTML")
+                from services import notify_topics
+                await notify_topics.send(pool, bot, admin_id, "deploy", text)
             except Exception:
                 log_exc_swallow(
                     log, "Сбой отправки deploy-уведомления админу", admin_id=admin_id
@@ -312,6 +313,15 @@ def make_app(pool: asyncpg.Pool, bot: Bot, role: str = "all") -> web.Application
     if role == "worker":
         return app
     app.router.add_get("/", root_redirect)        # root → /miniapp/ redirect
+    # Публичные цены для тех, кто пришёл по ссылке и ещё не открыл бота.
+    from services import pricing_page
+    pricing_page.add_routes(app)
+    # Картинки постов Instagram агента Infragram (Instagram скачивает их по ссылке).
+    from services import platform_instagram
+    platform_instagram.add_routes(app, pool)
+    # Инструкции по нишам для поиска, карта сайта и robots.txt (services/guide_pages).
+    from services import guide_pages
+    guide_pages.add_routes(app)
     app.router.add_get("/webhook/deploy", deploy_health)
     app.router.add_post("/webhook/deploy", deploy_webhook)
 

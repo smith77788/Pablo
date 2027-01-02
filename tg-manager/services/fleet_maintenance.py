@@ -80,11 +80,33 @@ async def _scan_accounts(pool, uid: int) -> dict:
 
 
 async def _scan_channels(pool, uid: int) -> dict:
-    """Каналов под управлением — счёт. Живой проверки доступности пока нет."""
+    """Каналы: счёт и сколько из них заблокировал Telegram.
+
+    Живой проверки доступности у каналов по-прежнему нет, и проход честно
+    говорит об этом. Но продукт УЖЕ знает про заблокированные каналы —
+    сторож ограничений (`services/tg_block_watch.py`) ставит им
+    `tg_blocked_at`, и экран «Каналы» этим числом живёт. В итоге проход по
+    флоту писал владельцу «проверка доступности скоро» рядом с каналами,
+    про которые ответ был: они не участвуют ни в автопостинге, ни в
+    рассылках.
+
+    Удалять их проход НЕ будет: отметка снимается сама, когда Telegram
+    снимает блокировку, — поэтому `dead` остаётся нулём, а число идёт
+    отдельным полем.
+    """
     total = await pool.fetchval(
         "SELECT COUNT(*) FROM managed_channels WHERE owner_id=$1", uid)
+    blocked = None
+    try:
+        blocked = int(await pool.fetchval(
+            "SELECT COUNT(DISTINCT channel_id) FROM managed_channels "
+            "WHERE owner_id=$1 AND tg_blocked_at IS NOT NULL", uid) or 0)
+    except Exception as exc:
+        # Нет колонки (лаг миграции) — это «не знаю», а не «ноль».
+        log.debug("sweep_fleet: блокировки каналов не прочитаны uid=%s: %s", uid, exc)
     return {"total": int(total or 0), "dead": 0, "dead_ids": [],
-            "note": "проверка доступности каналов ещё не реализована"}
+            "blocked": blocked,
+            "note": "живой проверки доступности каналов пока нет"}
 
 
 async def sweep_fleet(pool, uid: int, *, delete: bool, preview: bool) -> dict:

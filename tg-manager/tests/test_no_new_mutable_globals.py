@@ -89,9 +89,41 @@ def _mutated_in_functions(tree: ast.Module, toplevel: set[str]) -> set[str]:
     return found
 
 
+def _mutated_through_core(tree: ast.Module, core_toplevel: set[str]) -> set[str]:
+    """Глобалы ядра op_worker, которые драйвер мутирует как `_w.X` (R7).
+
+    Драйвер services/op_drivers/* — это часть воркера, вынесенная в свой файл;
+    состояние остаётся в ядре, и драйвер трогает его через `_w`. Без этого
+    шага такая мутация выпадала бы из переписи, а запись реестра о глобале
+    ядра выглядела бы устаревшей.
+    """
+    def core_name(v: ast.AST) -> str | None:
+        if (isinstance(v, ast.Attribute) and isinstance(v.value, ast.Name)
+                and v.value.id == "_w" and v.attr in core_toplevel):
+            return v.attr
+        return None
+
+    found: set[str] = set()
+    for node in ast.walk(tree):
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                and node.func.attr in _MUTATORS):
+            name = core_name(node.func.value)
+            if name:
+                found.add(name)
+        if isinstance(node, ast.Assign):
+            for t in node.targets:
+                if isinstance(t, ast.Subscript):
+                    name = core_name(t.value)
+                    if name:
+                        found.add(name)
+    return found
+
+
 def detect() -> set[str]:
     """{'services/файл.py:имя'} — все мутируемые глобалы в services/."""
     out: set[str] = set()
+    core = os.path.join(SERVICES, "op_worker.py")
+    core_toplevel = _module_globals(ast.parse(open(core, encoding="utf-8").read()))
     for dirpath, _dirs, files in os.walk(SERVICES):
         for fname in files:
             if not fname.endswith(".py"):
@@ -106,6 +138,9 @@ def detect() -> set[str]:
             toplevel = _module_globals(tree)
             for name in _mutated_in_functions(tree, toplevel):
                 out.add(f"{rel}:{name}")
+            if rel.startswith("services/op_drivers/"):
+                for name in _mutated_through_core(tree, core_toplevel):
+                    out.add(f"services/op_worker.py:{name}")
     return out
 
 
@@ -113,6 +148,26 @@ def detect() -> set[str]:
 
 # Делить нечего: объекты привязаны к процессу/циклу событий по своей природе.
 PROCESS_LOCAL: dict[str, str] = {
+    "services/local_stt.py:_gate": (
+        "asyncio-семафор: сколько распознаваний речи идёт одновременно в ЭТОМ процессе "
+        "(память контейнера); у каждого процесса свой предел, делить нечего"),
+    "services/op_preview.py:_ACTIVE": (
+        "contextvar предпросмотра запуска на время одного HTTP-запроса (?preview=1, "
+        "op_preview_middleware ставит и снимает); принадлежит задаче запроса, между "
+        "запросами и процессами не делится"),
+    "services/llm_share.py:_FARM_PACE": (
+        "когда процессу можно сделать следующий запрос фермы к ИИ (ровный шаг на сутки); "
+        "разойдётся между процессами — шаг станет чаще, но дневную долю фермы всё равно "
+        "держит учёт в БД (llm_usage), так что лишних запросов сверх доли не будет"),
+    "services/ai_gateway.py:_RATIONED_LOG": (
+        "когда процесс последний раз писал в журнал штатный отказ ИИ по лимитам; "
+        "разойдётся между процессами — каждый пишет свою строку раз в окно, только журнал"),
+    "services/notify_topics.py:_topic_locks": (
+        "asyncio-замки создания темы уведомлений внутри процесса; между процессами "
+        "дубль ловит ON CONFLICT в notification_topic_threads (худшее — пустая лишняя тема)"),
+    "services/mini_app_api.py:_DEGRADED": (
+        "счётчик проглоченных чтений одного HTTP-запроса (contextvar на время "
+        "запроса, degraded_middleware); между запросами и процессами не делится"),
     "services/account_sales.py:_locks": (
         "очередь ответов менеджера по (аккаунт, чат); отвечает только процесс, "
         "держащий клиента слушателя аккаунта"),
@@ -139,6 +194,13 @@ PROCESS_LOCAL: dict[str, str] = {
         "Темп живого агента на пользователя в ЭТОМ процессе: когда он "
         "последний раз отвечал этому пользователю. Процессный намеренно, "
         "расхождение между репликами — максимум пара лишних ответов."),
+    "services/owner_time.py:_ZONE": (
+        "contextvar пояса владельца на время одного апдейта бота: ставит и снимает "
+        "bot/middlewares/owner_zone.py, у каждой задачи своё значение"
+    ),
+    "services/chat_warmup.py:_TURN": (
+        "contextvar записей одного хода прогрева (play_turn): живёт в контексте "
+        "одной задачи asyncio на время хода, между процессами не делится"),
     "services/community_live.py:_hour_hits": (
         "Часовой лимит ответов живого агента в ЭТОМ процессе по чатам. "
         "У каждой реплики свой; общим быть не обязан — потолок перестраховочный."),
@@ -273,6 +335,12 @@ PROCESS_LOCAL: dict[str, str] = {
         "передаче очереди или снятии зависшего прогона. Делить нечего: "
         "останавливается всегда конкретный процесс, и чужая остановка к нашим "
         "потерям отношения не имеет"),
+    "services/owner_guard.py:_REDACT_FAILURE_LOGS": (
+        "ContextVar задачи: редактирует только текст ошибки в явно выбранном "
+        "контексте ручной подсказки; сбрасывается в finally, не меняет допуск или PIN"),
+    "services/va_catalog.py:_render_receipt_at": (
+        "троттл служебной записи о локальной отрисовке только этого процесса; "
+        "рестарт или другая реплика могут писать чаще, итог публикации им не определяется"),
     "services/logger.py:_correlation_id": (
         "contextvars.ContextVar: значение принадлежит ЗАДАЧЕ, а не процессу, и "
         "в общей БД ему места нет — это сквозной идентификатор записи в логе"),
@@ -308,7 +376,6 @@ PROCESS_LOCAL: dict[str, str] = {
     "services/broadcaster.py:_running": "asyncio.Task запущенных рассылок",
     "services/deploy_notifier.py:_REPO_ROOT": "путь на диске этого контейнера",
     "services/error_monitor.py:_default_monitor": "синглтон процесса",
-    "services/error_recovery.py:_default_manager": "синглтон процесса",
     "services/error_reporting.py:_default_reporter": "синглтон процесса",
     "services/managed_bot_webhooks.py:_locks": (
         "asyncio.Lock на бота: обновления одного бота разбираются по одному в "
@@ -326,6 +393,9 @@ PROCESS_LOCAL: dict[str, str] = {
         "застоя, и оба живут в одном процессе с самой задачей операции. "
         "Делить не с кем и нечего: после рестарта ни задачи, ни паузы нет."),
     "services/op_worker.py:_active_op_tasks": "asyncio.Task этого процесса",
+    "services/op_worker.py:_maintenance_timeouts": (
+        "серия таймаутов шагов обслуживания ЭТОГО процесса: сторожей водит "
+        "только держатель аренды, а счётчик тревоги тоже в памяти процесса"),
     "services/op_worker.py:_op_awaiting_child_cleanup": (
         "свои задачи дочерней очистки, ждущие завершения; "
         "после рестарта процесса их нет и делить нечего"),
@@ -359,6 +429,9 @@ PROCESS_LOCAL: dict[str, str] = {
     "services/op_worker.py:_op_shares": (
         "сколько операций ЭТОГО процесса делят аккаунт; аренда в БД одна на "
         "процесс, поэтому счётчик по смыслу локален"),
+    "services/op_worker.py:_listener_shares": (
+        "какие аккаунты слушатель входящих ЭТОГО процесса держит долей в _op_shares; "
+        "аренда в БД одна на процесс, после рестарта слушатель берёт доли заново"),
     "services/op_worker.py:_db_pool_generation": (
         "Поколение локального пула: после его замены старая доставка освобождения недействительна. "
         "Не даёт права на аренду и не хранит межпроцессный статус."),
@@ -382,6 +455,9 @@ PROCESS_LOCAL: dict[str, str] = {
     "services/shared_sessions.py:_db_mode": (
         "кэш режима из platform_settings; каждый процесс перечитывает раз в 30 с"),
     "services/shared_sessions.py:_db_owners": "то же — владельцы режима канарейки",
+    "services/shared_sessions.py:_soft": (
+        "мягкие держатели общих подключений этого процесса (keep_online): как и "
+        "_entries, подключение Telegram живёт только в своём процессе"),
     "services/shared_sessions.py:_db_read_at": "момент последнего чтения режима",
     "services/shared_sessions.py:_forced": (
         "переключатель флага для тестов; в проде флаг читается из окружения"),
@@ -414,6 +490,29 @@ PROCESS_LOCAL: dict[str, str] = {
 # Производное состояние: расхождение стоит лишней работы или устаревшего
 # показания на экране, но не корректности и не доступа.
 CACHE: dict[str, str] = {
+    "services/ai_gateway.py:_FARM_MANUAL_RATE_CACHE": (
+        "проверенный публичный список zero-rate моделей канонического маршрута "
+        "на 15 минут, без владельцев и запросов; разница реплик означает отдельное "
+        "обновление метаданных или иной возраст снимка, не гарантию цены счёта. "
+        "Дневной допуск и сеанс проверяются в БД до внешнего вызова"),
+    "services/community_emoji.py:_STATE": (
+        "карта своих эмодзи Infragram (getStickerSet) и время последнего отказа; "
+        "разойдётся между процессами — худшее: пост уйдёт с обычными эмодзи или лишний getStickerSet"),
+    "services/bot_sales_persona.py:_client_msgs": (
+        "сообщения клиента за минуту для лимита «сообщений в минуту»; в другом "
+        "процессе счёт свой — лимит мягче, сообщение всё равно ложится в историю"),
+    "services/notify_topics.py:_settings_cache": (
+        "настройки тем уведомлений на 60 с; истина — notification_topic_settings, "
+        "другой процесс увидит смену режима не позже минуты"),
+    "services/notify_topic_icons.py:_CACHE": (
+        "список значков тем Telegram на 6 ч; другой процесс спросит его сам, "
+        "расхождение — тема на время останется с цветным кружком"),
+    "services/notify_topics.py:_create_failed_until": (
+        "пауза 10 мин на повтор создания темы после отказа Telegram; в другом процессе "
+        "одна лишняя попытка, уведомление при отказе всё равно уходит в личку"),
+    "services/mini_app_notify_topics.py:_dm_cache": (
+        "флаг getMe.has_topics_enabled главного бота на 5 мин; расхождение — подпись "
+        "на экране; если флаг устарел, темы не создадутся и уведомления уйдут в личку"),
     "services/account_sales.py:_scope_cache": (
         "персона аккаунта на 20 с; ответ перечитывает её из БД (fresh=True)"),
     "services/crm_next_step.py:_cache": (
@@ -548,6 +647,14 @@ CACHE: dict[str, str] = {
     "services/audience_listener.py:_listening": "acc_id->TelegramClient подключённых слушателей, "
         "process-local; корректность держит op_worker.try_claim_account/release_accounts (в БД), "
         "не этот словарь — при рестарте переустановится со следующего tick()",
+    "services/audience_listener.py:_paused": (
+        "acc_id -> операции проверки этого процесса, поставившие приём на паузу; "
+        "пауза касается только клиентов слушателя этого же процесса и гаснет, когда "
+        "операции уходят из op_worker._active_op_ids; после рестарта пуста, вреда нет"),
+    "services/audience_listener.py:_last_state": (
+        "последнее записанное в tg_accounts состояние приёма, только чтобы не писать "
+        "одно и то же раз в минуту; правда — в БД (schema_v502), после рестарта первая "
+        "запись повторится, вреда нет"),
     "services/invite_engine.py:_link_cache": "инвайт-ссылки, перевыпускаются",
     "services/mini_app_api.py:_bot_username_cache": "имя бота, неизменно",
     "services/mini_app_api.py:_cache": "ответы API с TTL",
@@ -635,6 +742,12 @@ KNOWN_DIVERGENCE: dict[str, str] = {
     "services/metrics.py:_counters": "метрики процесса; агрегируются на стороне сборщика",
     "services/metrics.py:_gauges": "то же: значения процесса, суммирует сборщик",
     "services/metrics.py:_sums": "то же: гистограммы процесса, суммирует сборщик",
+    "services/draft_stream.py:_UNSUPPORTED": (
+        "токены, для которых Telegram не знает sendMessageDraft; разойдётся — "
+        "каждый процесс узнает это сам, одним лишним запросом за ответ"),
+    "services/ask_friends.py:_NO_MEDIA": (
+        "боты, чей Bot API не принял медиа в вариантах опроса; разойдётся — "
+        "каждый процесс узнает это сам, одним лишним запросом на опрос"),
     "services/proxy_scraper.py:_pool_updated_at": "остаток удалённого free-pool",
     "services/proxy_scraper.py:_valid_pool": "остаток удалённого free-pool",
 }

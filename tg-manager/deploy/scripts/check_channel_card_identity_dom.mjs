@@ -177,6 +177,29 @@ for (const width of [320,390]) {
     assert.deepEqual(writes,[]);
   });
 
+  test(`${width}px: publication count distinguishes unavailable from confirmed zero`,async t=>{
+    const {p,next,writes}=await fixture(t,width);
+    await p.evaluate(()=>{window.catalogOpening=openChannels();});
+    await (await next()).reply([row(-101,'Канал статистики')]);
+    await p.evaluate(()=>window.catalogOpening);
+    for (const [value,expected] of [[null,'Недоступно'],[0,'0'],[12,'12'],[false,'Недоступно'],['0','Недоступно'],[-1,'Недоступно'],[undefined,'Недоступно']]) {
+      await p.locator('#chList').getByText('Канал статистики',{exact:true}).click();
+      const req=await next();
+      await req.reply({channel:row(-101,'Канал статистики'),posts_published:value});
+      await body(p).getByText('Канал статистики',{exact:true}).waitFor();
+      await body(p).getByText('Сведения',{exact:true}).click();
+      const publication=body(p).locator('.row').filter({hasText:/Публикаций через нас|Успешных записей о публикациях/});
+      const result=publication.locator('.row-val');
+      await result.waitFor();
+      assert.equal(await result.innerText(),expected);
+      assert.equal(await publication.locator('.row-name').innerText(),'Успешных записей о публикациях');
+      assert.ok(await menu(p).isVisible());
+      await p.evaluate(()=>back());
+      await p.locator('#chList').getByText('Канал статистики',{exact:true}).waitFor();
+    }
+    assert.deepEqual(writes,[]);
+  });
+
   test(`${width}px: resource journal changes with card and reports read failure with retry`,async t=>{
     const {p,next,writes}=await fixture(t,width);
     await p.evaluate(()=>{window.detailAttempt=openChannel('-101');});
@@ -406,6 +429,10 @@ for (const width of [320,390]) for (const scenario of ['rival after queued resul
     const isList=['new catalogue selection','same catalogue'].includes(scenario);
     if(!isList)await card('-7','Первый ресурс');
     await p.evaluate(()=>{
+      // Сначала подтягиваем куски, в которых живут эти функции: иначе
+      // объявление из куска затрёт подмену при первом же вызове, и проверка
+      // будет зависеть от того, как сложились куски, а не от поведения.
+      ['askConfirm','_cmSubmit','pollOpResult','runChLeave'].forEach(n=>window.__lzWarm(n));
       askConfirm=async()=>true;
       _cmSubmit=()=>new Promise(resolve=>{window.resolveTestReceipt=resolve;});
       pollOpResult=(id,label,done)=>{window.testDone=done;};

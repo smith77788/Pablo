@@ -28,7 +28,7 @@ async function gpLoad() {
       : empty('🎯', 'Целей пока нет', 'Поставьте цель каналу или боту: план покажет, успеваете ли вы и чем расти.', {label: '+ Поставить цель', fn: 'gpOpenNew()'});
     return;
   }
-  box.innerHTML = _gpSummary(goals) + goals.map(_gpGoalRow).join('');
+  box.innerHTML = _gpSummary(goals) + goals.map((...a) => _gpGoalRow(...a)).join('');
 }
 
 // Сводка над списком: с десятком целей не видно, сколько из них горит, пока
@@ -168,7 +168,7 @@ async function gpSaveGoal() {
 function _gpChart(g) {
   const pts = (g.series || []).map(([d, v]) => [new Date(d + 'T00:00:00Z').getTime(), Number(v)]);
   if (pts.length < 2) return '<div class="field-note" style="padding:6px 2px">График появится, когда наберётся история за несколько дней.</div>';
-  const p = g.progress, W = 320, H = 110, pad = 6;
+  const p = g.progress || {}, W = 320, H = 110, pad = 6;
   const t0 = pts[0][0], t1 = Math.max(pts[pts.length - 1][0], new Date(g.deadline + 'T00:00:00Z').getTime());
   const vals = pts.map(x => x[1]).concat([p.target, p.baseline]);
   const lo = Math.min(...vals), hi = Math.max(...vals), span = Math.max(1, hi - lo);
@@ -198,8 +198,12 @@ async function gpOpenGoal(id) {
     return;
   }
   GP.goal = g;
-  const p = g.progress, color = _GP_STATE_COLOR[p.state] || 'var(--accent)';
-  txt('gpGoalTitle', '🎯 ' + g.name);
+  const p = g.progress || {}, color = _GP_STATE_COLOR[p.state] || 'var(--accent)';
+  // Название цели — это ЗАГОЛОВОК КАНАЛА ИЗ TELEGRAM (`growth_plan` берёт его
+  // из `title`), то есть внешний текст. Склейка клала его в innerHTML без esc:
+  // разметка в названии канала исполнялась бы на экране владельца, а пустое
+  // название печаталось словом «undefined» (поймано обходом 14.12.2026).
+  txt('gpGoalTitle', '🎯 ' + esc(oneOf(g.name, g.title, 'Цель роста')));
   const chip = (v, l) => `<div class="kpi-chip"><div class="kpi-chip-val">${esc(v)}</div><div class="kpi-chip-lbl">${esc(l)}</div></div>`;
   const pace = p.pace == null ? '—' : String(p.pace).replace('.', ',');
   document.getElementById('gpGoalHead').innerHTML = `
@@ -292,14 +296,20 @@ function gpEditGoal() {
   // владелец останется на экране с пустыми полями и без объяснения. Поэтому
   // неполную цель разворачиваем до того, как что-то менять.
   if (!g || !g.progress) { toast('⚠️ Цель ещё не загрузилась, откройте её заново'); return; }
+  // А НЕПОЛНЫЙ блок прогресса (пришёл, но без отдельных полей) форму ронять не
+  // должен тем более: обход экранов 14.12.2026 поймал здесь
+  // `THREW: Cannot read properties of undefined (reading 'current')`.
+  const pr = g.progress || {};
   if (typeof CUR !== 'undefined' && CUR === 'growthhub') back(); else push('s-growthhub');
   GP.edit = g.id;
   document.getElementById('gpAssetWrap').style.display = 'none';
-  txt('gpNewSec', 'Изменить цель: ' + g.name);
+  txt('gpNewSec', 'Изменить цель: ' + esc(oneOf(g.name, g.title, 'без названия')));
   txt('gpNewBtn', '💾 Сохранить');
-  txt('gpNowNote', `Сейчас: ${_gpNum(g.progress.current)} · старт был с ${_gpNum(g.progress.baseline)}`);
-  document.getElementById('gpTarget').value = String(g.progress.target);
-  const left = Math.max(1, Number(g.progress.days_left) || 30);
+  txt('gpNowNote', pr.current != null
+    ? `Сейчас: ${_gpNum(pr.current)} · старт был с ${_gpNum(pr.baseline)}`
+    : 'Текущее значение не пришло — цель и срок менять это не мешает.');
+  document.getElementById('gpTarget').value = pr.target != null ? String(pr.target) : '';
+  const left = Math.max(1, Number(pr.days_left) || 30);
   const sel = document.getElementById('gpDays');
   if (![...sel.options].some(o => o.value === String(left))) sel.add(new Option(`${left} дн. — как сейчас`, String(left)), 0);
   sel.value = String(left);
@@ -382,7 +392,8 @@ async function buildIntentPlan() {
       + num(p.n_accounts_selected) + ' из ' + num(p.n_accounts_available)
       + ' — остальные не подходят по доверию или без сессии.</div>';
   }
-  out.innerHTML = h + '</div>';
+  // История целей навигатора: цели из бота, статусы, сравнение стратегий.
+  out.innerHTML = h + '</div><button class="btn btn-o" onclick="import(\'/miniapp/intent_history.js\').then(m=>m.default())">📜 Все цели</button>';
 }
 
 // Карточка «Ресурсы в экосистеме» открытой цели. Жила в монолите, хотя

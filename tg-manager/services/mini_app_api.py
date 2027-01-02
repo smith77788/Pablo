@@ -3,6 +3,7 @@ from __future__ import annotations
 from services.security import safe_csv_writer  # выгрузка без формул
 
 import asyncio
+import contextvars
 import functools
 import hashlib
 import json
@@ -23,6 +24,7 @@ from services import account_status as _acc_status
 from services import operation_bus as _obus
 from services import osint_search as _osint
 from services import op_status
+from services import owner_reason as _owner_reason
 from services.mini_app_auth import (validate_init_data, make_token, parse_token, parse_token_sid,
                                     token_write_expired, write_deadline,
                                     signing_secret_ok, make_url_ticket,
@@ -90,7 +92,6 @@ from services.security import (
     selection_ids,
     tg_id,
     sanitize_search_query,
-    check_sql_suspicious,
     escape_html,
     escape_json_value,
     security_middleware,
@@ -2142,7 +2143,10 @@ def _list_limit(request: web.Request, default: int, maximum: int,
     получателей): с общим `limit` нажатие «показать ещё» у одного списка
     раздувало бы и второй, а страницы разъезжались бы.
     """
-    raw = request.rel_url.query.get(key)
+    # `request.query` — это и есть `rel_url.query` у aiohttp, но его отдают и
+    # лёгкие подделки запроса в тестах; через rel_url помощник падал на них
+    # AttributeError, то есть общая дверь была недоступна соседним модулям.
+    raw = request.query.get(key)
     if raw is None:
         return default
     return min(validate_integer(raw, min_val=1, max_val=maximum) or default, maximum)
@@ -2281,7 +2285,7 @@ def _list_offset(request: web.Request, maximum: int = 10_000_000,
     `key` — имя параметра в адресе, для ручки с двумя независимыми списками
     (см. `_list_limit`).
     """
-    raw = request.rel_url.query.get(key)
+    raw = request.query.get(key)
     if raw is None:
         return 0
     return validate_integer(raw, min_val=0, max_val=maximum) or 0
@@ -2358,11 +2362,31 @@ async def account_health_summary(pool, uid: int) -> dict:
         return {"healthy": 0, "at_risk": 0, "quarantine": 0, "total": 0}
 
 
+# Сколько чтений в текущем запросе мини-аппа не удалось (аудит 22.12.2026).
+# _safe_* глотают ошибку базы и отдают пустой список или ноль, чтобы один
+# сломанный блок не ронял весь экран. Но тогда экран показывает «пусто» там,
+# где данные просто не загрузились, и владелец считает модуль пустым.
+# degraded_middleware кладёт сюда счётчик на время запроса, _safe_* его
+# увеличивают, а ответ уходит с заголовком X-Infragram-Degraded, по которому
+# мини-апп говорит «часть данных не загрузилась». Список, а не число: дочерние
+# задачи asyncio.gather получают копию контекста, но тот же объект списка.
+_DEGRADED: contextvars.ContextVar[list | None] = contextvars.ContextVar(
+    "miniapp_degraded_reads", default=None)
+DEGRADED_HEADER = "X-Infragram-Degraded"
+
+
+def _mark_degraded() -> None:
+    box = _DEGRADED.get()
+    if box is not None:
+        box[0] += 1
+
+
 async def _safe_count(pool: asyncpg.Pool, query: str, *args) -> int:
     try:
         return int(await pool.fetchval(query, *args) or 0)
     except Exception as e:
         log.warning("_safe_count error: %s | query=%.120s", e, query)
+        _mark_degraded()
         return 0
 
 
@@ -2459,6 +2483,7 @@ async def _safe_fetch(pool: asyncpg.Pool, query: str, *args) -> list:
         return [dict(r) for r in rows]
     except Exception as e:
         log.warning("_safe_fetch error: %s | query=%.120s", e, query)
+        _mark_degraded()
         return []
 
 
@@ -2492,7 +2517,7 @@ async def alive_accounts(pool: asyncpg.Pool, uid: int,
     На уровне модуля, а не замыканием: тот же список нужен ручкам контактов,
     вынесенным в services/mini_app_uch.py.
     """
-    # «Все аккаунты» — без виртуального менеджера: он держит живое
+    # «Все аккаунты» — без виртуального менеджера и менеджера продаж: они держат живое
     # соединение под ответы людей (audience_listener) и не должен светиться
     # в массовых рассылках. Явно выбранный — по выбору владельца.
     rows = await _safe_fetch(
@@ -2501,7 +2526,13 @@ async def alive_accounts(pool: asyncpg.Pool, uid: int,
         "AND session_str IS NOT NULL"
         + (" AND id = ANY($2::bigint[])" if wanted else
            " AND id NOT IN (SELECT account_id FROM virtual_managers "
-           "WHERE owner_id=$1 AND enabled)")
+           "WHERE owner_id=$1 AND enabled)"
+           # И без аккаунта с менеджером продаж: массовая операция брала его
+           # в аренду, и слушатель терял сессию, а клиенты — ответы.
+           " AND NOT EXISTS (SELECT 1 FROM bot_sales_personas p "
+           "WHERE p.account_id = tg_accounts.id AND p.owner_id=$1 AND p.is_active)"
+           " AND NOT EXISTS (SELECT 1 FROM sales_persona_extra e "
+           "WHERE e.kind = 'account' AND e.target_id = tg_accounts.id AND e.owner_id=$1)")
         + " ORDER BY id",
         *([uid, wanted] if wanted else [uid]),
     )
@@ -2514,6 +2545,7 @@ async def _safe_fetchrow(pool: asyncpg.Pool, query: str, *args) -> dict | None:
         return dict(row) if row else None
     except Exception as e:
         log.warning("_safe_fetchrow error: %s | query=%.120s", e, query)
+        _mark_degraded()
         return None
 
 
@@ -2526,6 +2558,7 @@ async def _safe_fetchval(pool: asyncpg.Pool, query: str, *args):
         return await pool.fetchval(query, *args)
     except Exception as e:
         log.warning("_safe_fetchval error: %s | query=%.120s", e, query)
+        _mark_degraded()
         return None
 
 
@@ -2648,8 +2681,7 @@ async def _warmup_bulk_core(
     """
     from services.account_warmer import create_warmup_plans_bulk
 
-    # Потолок пакета — 500 планов за нажатие; сколько осталось без плана,
-    # функция отдаёт в `left`, и экран это показывает.
+    # Пакетами по _WARMUP_BULK_LIMIT, пока подходящие не кончатся.
     return await create_warmup_plans_bulk(
         pool, uid, plan_type=plan_type, profile_type=profile_type, niche=niche,
         limit=_WARMUP_BULK_LIMIT)
@@ -2952,9 +2984,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             return _err(str(exc) or "Требуется подписка", 403)
         except web.HTTPException:
             raise  # штатные HTTP-ответы (404/302/…) — не глушим
-        except Exception:
+        except Exception as exc:
             log.exception("unhandled API error: %s %s", request.method, request.rel_url.path)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     @web.middleware
     async def compress_middleware(request: web.Request, handler) -> web.StreamResponse:
@@ -3066,7 +3098,7 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                 report_error_safe(request)
             except Exception:
                 log.debug("отчёт об ошибке не отправлен", exc_info=True)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     def report_error_safe(request: web.Request) -> None:
         from services.error_reporting import report_error
@@ -3091,6 +3123,11 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
     app.middlewares.append(cache_invalidate_middleware)
     app.middlewares.append(compress_middleware)
     app.middlewares.append(plan_gate_middleware)
+    # Предпросмотр запуска (?preview=1): обработчик проходит свой путь до
+    # постановки и вместо неё отвечает, что встанет. Ближе к ручке, чем
+    # страховки выше: те ловят Exception, а предпросмотр — BaseException.
+    from services import op_preview as _op_preview
+    app.middlewares.append(_op_preview.make_middleware(_json_resp, _err))
     # Apply security middleware (rate limiting + security headers)
     app.middlewares.append(security_middleware())
 
@@ -3133,6 +3170,25 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         return await handler(request)
 
     app.middlewares.append(write_window_middleware)
+    from services import mini_app_targets as _targets
+    app.middlewares.append(_targets.make_middleware(pool, _err, _get_uid))
+
+    @web.middleware
+    async def degraded_middleware(request, handler):
+        """Ответ, в котором часть чтений не удалась, несёт X-Infragram-Degraded."""
+        if not request.path.startswith("/api/miniapp/"):
+            return await handler(request)
+        box = [0]
+        token = _DEGRADED.set(box)
+        try:
+            response = await handler(request)
+        finally:
+            _DEGRADED.reset(token)
+        if box[0] and isinstance(response, web.StreamResponse) and not response.prepared:
+            response.headers[DEGRADED_HEADER] = str(box[0])
+        return response
+
+    app.middlewares.append(degraded_middleware)
 
     # Журнал админ-действий мини-аппа: каждый изменяющий запрос к
     # /api/miniapp/admin/* — кто, что, по какому пути и с каким итогом. До этого
@@ -3305,6 +3361,14 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         from services import owner_sessions as _os
         sid = await _os.open_session(pool, user["user_id"], login_kind,
                                      _os.request_meta(request))
+        # Пояс устройства — пояс владельца, пока он не выбрал свой в Настройках:
+        # иначе тихие часы и время в боте у него шли по Москве. Вход от этого
+        # не зависит.
+        try:
+            from services import quiet_hours as _qh
+            await _qh.note_device_zone(pool, user["user_id"], body.get("tz"))
+        except Exception as exc:
+            log.warning("auth: device zone not saved (%s)", type(exc).__name__)
         # Сессия ВСЕГДА на основном токене: её проверяет _get_uid по основному.
         # Окно записи — час от подписи Telegram (mini_app_auth.WRITE_WINDOW):
         # перехваченная initData сутки годится для входа, но не для изменений.
@@ -3701,9 +3765,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             if not row:
                 return _err("Не найдено", 404)
             return _json_resp({"ok": True, "is_active": row["is_active"]})
-        except Exception:
+        except Exception as exc:
             log.exception("toggle_auto_reply")
-            return _err("Не удалось переключить", 500)
+            return _owner_reason.response(exc, fallback="Не удалось переключить")
 
     async def delete_auto_reply(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -3719,9 +3783,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                    AND bot_id IN (SELECT bot_id FROM managed_bots WHERE added_by=$2)""",
                 reply_id, uid)
             return _json_resp({"ok": True})
-        except Exception:
+        except Exception as exc:
             log.exception("delete_auto_reply")
-            return _err("Не удалось удалить", 500)
+            return _owner_reason.response(exc, fallback="Не удалось удалить")
 
 
 
@@ -3812,7 +3876,7 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             return _json_resp({"ok": True})
         except Exception as e:
             log.warning("delete_deeplink link=%d uid=%d: %s", link_id, uid, e)
-            return _err("Не удалось удалить", 500)
+            return _owner_reason.response(e, fallback="Не удалось удалить")
 
     # ── Engagement segments ───────────────────────────────────────────────────
 
@@ -3859,9 +3923,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                 "ORDER BY a.trust_score DESC NULLS LAST, a.id LIMIT 500",
                 uid,
             )
-        except Exception:
+        except Exception as exc:
             log.exception("profile_setter_status uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         accounts = [{
             "id": r["id"],
             "phone": r["phone"] or "",
@@ -3870,8 +3934,21 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             "twofa_saved": bool(r["twofa_saved"]),
             "persona": r["persona_name"] or "",
         } for r in rows]
+        # «Доступно» считалось как len(accounts), а список обрезан пятью
+        # сотнями: у владельца с большим флотом число было МЕНЬШЕ правды и
+        # подавалось как факт. Считаем теми же условиями, что и страницу.
+        total = await _safe_count(
+            pool,
+            "SELECT COUNT(*) FROM tg_accounts a "
+            "WHERE a.owner_id=$1 AND a.is_active=TRUE AND a.session_str IS NOT NULL "
+            "AND (a.cooldown_until IS NULL OR a.cooldown_until < NOW())",
+            uid,
+        )
+        total = max(int(total or 0), len(accounts))
         return _json_resp({
-            "available_accounts": len(accounts),
+            "available_accounts": total,
+            "shown_accounts": len(accounts),
+            "has_more": total > len(accounts),
             "accounts": accounts,
             "twofa_saved": sum(1 for a in accounts if a["twofa_saved"]),
         })
@@ -3940,9 +4017,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                     uid, acc_count if acc_count > 0 else 500,
                 )
                 account_ids = [r["id"] for r in rows]
-        except Exception:
+        except Exception as exc:
             log.exception("profile_setter_submit fetch uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         if not account_ids:
             return _err("Нет доступных аккаунтов", 400)
         # Канарейка: сначала один аккаунт — владелец смотрит результат и только
@@ -3961,9 +4038,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             # Отказ по тарифу (operation_bus.PlanRequiredError) — это НЕ сбой:
             # честный 403 с причиной вместо сырого 500 с внутренним текстом.
             return _err(str(exc) or "Требуется подписка", 403)
-        except Exception:
+        except Exception as exc:
             log.exception("profile_setter_submit insert uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         return _json_resp({"ok": True, "op_id": op_id, "label": label,
                            "count": len(account_ids), "account_ids": account_ids})
 
@@ -3985,9 +4062,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                 "WHERE owner_id=$1 AND twofa_enc IS NOT NULL ORDER BY id",
                 uid,
             )
-        except Exception:
+        except Exception as exc:
             log.exception("profile_setter_twofa uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         from services.token_vault import decrypt_token
         items = [{
             "id": r["id"],
@@ -4021,9 +4098,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                    ORDER BY added_at""",
                 uid,
             )
-        except Exception:
+        except Exception as exc:
             log.exception("cleaner_accounts uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         return _json_resp({"accounts": [
             {
                 "id": r["id"],
@@ -4104,9 +4181,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                 "WHERE id = ANY($1::int[]) AND owner_id=$2 AND session_str IS NOT NULL",
                 ids, uid,
             )
-        except Exception:
+        except Exception as exc:
             log.exception("cleaner_submit fetch uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         found = {int(r["id"]): r for r in rows}
         if not found:
             return _err("Аккаунт не найден или нет сессии", 404)
@@ -4129,10 +4206,10 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                 if not op_ids:
                     return _err(str(exc) or "Требуется подписка", 403)
                 break
-            except Exception:
+            except Exception as exc:
                 log.exception("cleaner_submit submit uid=%d acc=%d", uid, aid)
                 if not op_ids:
-                    return _err(_INTERNAL_ERROR, 500)
+                    return _owner_reason.response(exc)
                 break
             op_ids.append(int(op_id))
         skipped = len(ids) - len(op_ids)
@@ -4326,7 +4403,11 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             return _err("Аккаунт не ответил за 40с — проверьте прокси/сессию", 400)
         except Exception as exc:
             log.exception("global_search uid=%d q=%r", uid, query)
-            return _err(f"Ошибка: {str(exc)[:140]}", 400)
+            # Поиск исполняет живой аккаунт, поэтому сюда прилетает сырой текст
+            # telethon («The key is not registered in the system»). Владелец
+            # английского не читает, а разбор этих форм в продукте уже есть.
+            from services.mini_app_accounts import _console_error_ru
+            return _err(_console_error_ru(exc), 400)
 
     async def find_contact(request: web.Request) -> web.Response:
         """Поиск потерянного контакта по имени профиля + началу @username.
@@ -4366,9 +4447,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             return _json_resp({"ok": True, "op_id": op_id})
         except PermissionError as exc:
             return _err(str(exc) or "Требуется подписка", 403)
-        except Exception:
+        except Exception as exc:
             log.exception("find_contact uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
 
 
@@ -4447,22 +4528,32 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                 "WHERE a.owner_id=$1 AND a.is_active=TRUE AND a.session_str IS NOT NULL "
                 "ORDER BY a.trust_score DESC NULLS LAST LIMIT 1", uid)
             if not row:
-                report["live_test"] = {"ok": False, "reason": "Нет активного аккаунта с сессией для теста"}
+                report["live_test"] = {
+                    "ok": False, "outcome": "no_account",
+                    "reason": "Нет активного аккаунта с сессией для теста",
+                }
             else:
                 from services.account_manager import check_account_status_full
                 t0 = _t.monotonic()
                 res = await check_account_status_full(
                     row["session_str"], _acc=dict(row), check_spambot=False)
+                deferred = res.get("session_busy") is True
+                status = "unknown" if deferred else res.get("status", "unknown")
+                ok = status == "active"
                 report["live_test"] = {
-                    "ok": res.get("status") == "active",
+                    "ok": ok,
+                    "outcome": "deferred" if deferred else ("confirmed" if ok else "unconfirmed"),
                     "account": str(row["first_name"] or row["phone"] or row["id"]),
-                    "status": res.get("status"),
+                    "status": status,
                     "reason": (res.get("reason") or "")[:200],
-                    "latency_ms": round((_t.monotonic() - t0) * 1000),
-                    "via_proxy": bool(row["proxy_url"]),
+                    "latency_ms": None if deferred else round((_t.monotonic() - t0) * 1000),
+                    "via_proxy": None if deferred else bool(row["proxy_url"]),
                 }
-        except Exception as e:
-            report["live_test"] = {"ok": False, "reason": f"Ошибка теста подключения: {str(e)[:160]}"}
+        except Exception:
+            report["live_test"] = {
+                "ok": False, "outcome": "unconfirmed",
+                "reason": "Не удалось завершить проверку подключения",
+            }
         return _json_resp(report)
 
 
@@ -4663,9 +4754,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             # Отказ по тарифу (operation_bus.PlanRequiredError) — это НЕ сбой:
             # честный 403 с причиной вместо сырого 500 с внутренним текстом.
             return _err(str(exc) or "Требуется подписка", 403)
-        except Exception:
+        except Exception as exc:
             log.exception("boost_submit uid=%d type=%s", uid, btype)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
 
     async def ai_comment_submit(request: web.Request) -> web.Response:
@@ -4699,6 +4790,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             return _err(
                 "Контент заблокирован политикой платформы: "
                 f"{content_safety.explain_safe(_v.rule)} (правило {_v.rule})", 403)
+        from services import spintax_ai
+        if spintax_ai.unavailable_reason():
+            return _err(spintax_ai.unavailable_reason(), 409)
         has_acc = await _safe_count(pool,
             "SELECT COUNT(*) FROM tg_accounts WHERE owner_id=$1 AND is_active=TRUE AND session_str IS NOT NULL",
             uid)
@@ -4716,9 +4810,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             # Отказ по тарифу (operation_bus.PlanRequiredError) — это НЕ сбой:
             # честный 403 с причиной вместо сырого 500 с внутренним текстом.
             return _err(str(exc) or "Требуется подписка", 403)
-        except Exception:
+        except Exception as exc:
             log.exception("ai_comment_submit uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def compliance_scan_submit(request: web.Request) -> web.Response:
         """Resource Compliance Scan: read-only проверка ресурсов на запрещённую
@@ -4761,9 +4855,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             # Отказ по тарифу (operation_bus.PlanRequiredError) — это НЕ сбой:
             # честный 403 с причиной вместо сырого 500 с внутренним текстом.
             return _err(str(exc) or "Требуется подписка", 403)
-        except Exception:
+        except Exception as exc:
             log.exception("compliance_scan_submit uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
 
     async def reporter_submit(request: web.Request) -> web.Response:
@@ -4798,9 +4892,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             # Отказ по тарифу (operation_bus.PlanRequiredError) — это НЕ сбой:
             # честный 403 с причиной вместо сырого 500 с внутренним текстом.
             return _err(str(exc) or "Требуется подписка", 403)
-        except Exception:
+        except Exception as exc:
             log.exception("reporter_submit uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     # Экран «Быстрый пост» слит с единой публикацией (см.
     # tests/test_publish_module_unified.py о том, почему он один), а эта ручка
@@ -4838,9 +4932,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                     for r in recent
                 ],
             })
-        except Exception:
+        except Exception as exc:
             log.exception("bot_factory_status uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def ai_status(request: web.Request) -> web.Response:
         """Статус AI для ВЛАДЕЛЬЦА (раньше был только у админа) — чтобы понимать,
@@ -4882,9 +4976,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                 "providers": [{"name": p.name, "model": (p.models[0] if p.models else None)}
                               for p in provs],
             })
-        except Exception:
+        except Exception as exc:
             log.exception("ai_status uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def ai_test(request: web.Request) -> web.Response:
         """Live-проверка AI провайдеров для владельца (реюз ping_providers).
@@ -4899,9 +4993,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                 "any_ok": any(r.get("ok") for r in results),
                 "providers": results,
             })
-        except Exception:
+        except Exception as exc:
             log.exception("ai_test uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
 
     async def bot_factory_create(request: web.Request) -> web.Response:
@@ -4967,7 +5061,7 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                     return _err(f"Достигнут лимит ботов ({_lim})", 403)
         except Exception as exc:
             log.warning("bot_factory_create validation uid=%d error=%s", uid, type(exc).__name__)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
         async def own_active_binding() -> bool:
             return bool(await pool.fetchval(
@@ -5005,7 +5099,7 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                     return confirmed()
             except Exception as check_exc:
                 log.warning("bot_factory_create registry check uid=%d error=%s", uid, type(check_exc).__name__)
-            return _err("Не удалось подтвердить подключение бота. Проверьте список перед повтором.", 500)
+            return _owner_reason.response(exc, fallback="Не удалось подтвердить подключение бота. Проверьте список перед повтором.")
 
         # Keep optional work outside the registry step: the user already owns
         # the registered bot even if a later settings call fails.
@@ -5184,9 +5278,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                 return _err(str(exc), 409)
             except PermissionError as exc:
                 return _err(str(exc) or "Требуется подписка", 403)
-            except Exception:
+            except Exception as exc:
                 log.exception("bot_factory_create_new(multi) uid=%d", uid)
-                return _err(_INTERNAL_ERROR, 500)
+                return _owner_reason.response(exc)
 
         acc_id = validate_integer(data.get("acc_id"), min_val=1)
         if not acc_id:
@@ -5244,9 +5338,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             # operation_bus.PlanRequiredError наследует PermissionError:
             # отказ по тарифу отдаём честным 403, а не сырым 500.
             return _err(str(exc) or "Требуется подписка", 403)
-        except Exception:
+        except Exception as exc:
             log.exception("bot_factory_create_new uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
 
 
@@ -5284,9 +5378,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             return _json_resp({"ok": True, "op_id": op_id, "accounts": len(acc_ids)})
         except PermissionError as exc:
             return _err(str(exc) or "Требуется подписка", 403)
-        except Exception:
+        except Exception as exc:
             log.exception("_import_all_op(%s) uid=%d", kind, uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     # Поля массового редактирования — ровно те, что понимают исполнители.
     # Источник правды: _exec_bulk_edit_channels / _exec_bulk_bot_edit /
@@ -5315,8 +5409,6 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         value = validate_string(data.get("value"), max_len=512)
         if not value:
             return _err("Введите новое значение", 400)
-        if check_sql_suspicious(value):
-            return _err("Недопустимые символы в значении", 400)
 
         if kind == "channels":
             if len(value) > 128:
@@ -5410,9 +5502,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             return _json_resp({"ok": True, "op_id": op_id, "total": total, "field": field})
         except PermissionError as exc:
             return _err(str(exc) or "Требуется подписка", 403)
-        except Exception:
+        except Exception as exc:
             log.exception("_bulk_edit_op(%s) uid=%d", kind, uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def _alive_accounts(uid: int, wanted: list[int] | None = None) -> list[int]:
         return await alive_accounts(pool, uid, wanted)
@@ -5462,9 +5554,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         try:
             await onboarding.set_goal(pool, uid, goal)
             return _json_resp(await onboarding.load_checklist(pool, uid))
-        except Exception:
+        except Exception as exc:
             log.exception("onboarding_set_goal uid=%s goal=%s", uid, goal)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
 
 
@@ -5506,9 +5598,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         name = validate_string(data.get("name"), max_len=64) or "Анна"
         try:
             from services.dm_engine import expand_spintax, personalize
-        except Exception:  # pragma: no cover - импорт движка
+        except Exception as exc:  # pragma: no cover - импорт движка
             log.exception("dm_preview import uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         target = {"first_name": name, "username": name.lower()}
         # Показываем три варианта, а решаем «текст одинаковый для всех» по
         # восьми: на шаблоне из двух вариантов три совпавших броска выпадают в
@@ -5572,8 +5664,6 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         text = validate_string(data.get("text"), max_len=4096)
         if not text:
             return _err("Введите текст сообщения", 400)
-        if check_sql_suspicious(text):
-            return _err("Недопустимые символы в тексте", 400)
         # Минимум 1с (не 0): «максимально быстро», но база остаётся ненулевой —
         # губернатор флота стретчит её МУЛЬТИПЛИКАТИВНО (base × mult), и при 0 он
         # уже ничего не затормозит. FloodWait/карантин тормозят независимо.
@@ -5611,9 +5701,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                                "eta_seconds": int(len(usernames) * delay)})
         except PermissionError as exc:
             return _err(str(exc) or "Требуется подписка", 403)
-        except Exception:
+        except Exception as exc:
             log.exception("dm_adhoc_send uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def mass_targets(request: web.Request) -> web.Response:
         """Сколько адресатов получит массовое действие — ДО нажатия.
@@ -5737,13 +5827,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         if not acc_ids:
             return _err("Нет доступных активных аккаунтов", 400)
 
-        try:
-            from services import infra_orchestrator
-            ready, reason_txt = await infra_orchestrator.is_ready_for_op(pool, uid, "mass_report")
-            if not ready:
-                return _err(f"Инфраструктура перегружена: {reason_txt}", 429)
-        except Exception:
-            log.warning("mass_report_submit: pressure check failed", exc_info=True)
+        # Высокое давление — отложенный запуск, а не отказ 429.
+        from services import infra_orchestrator
+        when, why = await infra_orchestrator.start_time_for_op(pool, uid, "mass_report")
 
         try:
             from services import operation_bus
@@ -5752,15 +5838,16 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                 {"mode": mode, "target": target, "reason": reason,
                  "report_text": report_text, "msg_ids": msg_ids,
                  "account_ids": acc_ids},
-                total_items=len(acc_ids),
+                total_items=len(acc_ids), scheduled_for=when,
                 label=f"Жалобы: {target} [{reason}] × {len(acc_ids)} акк.",
             )
-            return _json_resp({"ok": True, "op_id": op_id, "accounts": len(acc_ids)})
+            return _json_resp({"ok": True, "op_id": op_id, "accounts": len(acc_ids),
+                               **infra_orchestrator.deferred_fields(when, why)})
         except PermissionError as exc:
             return _err(str(exc) or "Требуется подписка", 403)
-        except Exception:
+        except Exception as exc:
             log.exception("mass_report_submit uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     # Эти четыре ручки ОСТАЮТСЯ в монолите, хотя их блоки уже вынесены
     # (mini_app_channels, mini_app_bots, mini_app_accounts). Они — тонкие
@@ -5803,8 +5890,6 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         text = validate_string(data.get("text"), max_len=4096)
         if not text:
             return _err("Введите текст объявления", 400)
-        if check_sql_suspicious(text):
-            return _err("Недопустимые символы в тексте", 400)
 
         acc = await _safe_fetchrow(
             pool,
@@ -5838,9 +5923,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             return _json_resp({"ok": True, "op_id": op_id, "groups": int(cnt)})
         except PermissionError as exc:
             return _err(str(exc) or "Требуется подписка", 403)
-        except Exception:
+        except Exception as exc:
             log.exception("groups_announce uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def channels_import_all(request: web.Request) -> web.Response:
         return await _import_all_op(request, "channels")
@@ -5890,7 +5975,7 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         except (TypeError, ValueError):
             return 60
 
-    def _persona_fields(body: dict) -> dict:
+    def _persona_fields(body: dict, *, local_only: bool = False) -> dict:
         """Поля персоны из тела запроса — проверенные и обрезанные."""
         interests_raw = body.get("interests", "")
         if isinstance(interests_raw, list):
@@ -5931,9 +6016,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             "memory_enabled": body.get("memory_enabled", True) not in (False, 0, "0", "false"),
             # «Мотор» персоны (schema_v345). Провайдер — только из настроенных
             # на платформе: имя чужого провайдера молча не сработало бы никогда.
-            "ai_provider": provider if provider in _configured_provider_names() else "",
+            "ai_provider": provider if not local_only and provider in _configured_provider_names() else "",
             "ai_model": (str(body.get("ai_model") or "").strip()[:96]
-                         if provider in _configured_provider_names() else ""),
+                         if not local_only and provider in _configured_provider_names() else ""),
             "creativity": _creativity(body.get("creativity")),
             "quality": quality if quality in _PERSONA_QUALITY else "fast",
             "split_messages": body.get("split_messages", True) not in (False, 0, "0", "false"),
@@ -6066,9 +6151,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                 "qualities": _pe.QUALITY_LABELS,
                 "providers": _provider_catalog(),
             })
-        except Exception:
+        except Exception as exc:
             log.exception("persona_list uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def persona_toggle(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -6090,9 +6175,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                 "WHERE id=$2 AND owner_id=$3", new_val, persona_id, uid
             )
             return _json_resp({"is_active": new_val})
-        except Exception:
+        except Exception as exc:
             log.exception("persona_toggle uid=%d persona=%d", uid, persona_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def persona_delete(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -6107,9 +6192,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                 "DELETE FROM persona_profiles WHERE id=$1 AND owner_id=$2", persona_id, uid
             )
             return _json_resp({"ok": True})
-        except Exception:
+        except Exception as exc:
             log.exception("persona_delete uid=%d persona=%d", uid, persona_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def persona_create(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -6145,9 +6230,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             return _json_resp({"ok": True, "persona": dict(row)})
         except asyncpg.UniqueViolationError:
             return _err("У этого аккаунта уже есть персона", 409)
-        except Exception:
+        except Exception as exc:
             log.exception("persona_create uid=%d", uid)
-            return _err("Ошибка создания персоны", 500)
+            return _owner_reason.response(exc, fallback="Ошибка создания персоны")
 
     async def persona_update(request: web.Request) -> web.Response:
         """Правка персоны целиком, включая привязку к аккаунту."""
@@ -6189,15 +6274,15 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             return _json_resp({"ok": True, "persona": dict(row)})
         except asyncpg.UniqueViolationError:
             return _err("У этого аккаунта уже есть персона", 409)
-        except Exception:
+        except Exception as exc:
             log.exception("persona_update uid=%d persona=%d", uid, persona_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def persona_preview(request: web.Request) -> web.Response:
         """Как персона ответит на реплику — до того, как она заговорит в чатах.
 
-        Данные формы, а не сохранённая запись: владелец подбирает характер и
-        сразу видит голос. Ответ модели — только показ, наружу не уходит.
+        Данные формы и собственная память владельца: только локальный разбор.
+        Ответ модели — только показ, ничего не отправляем собеседнику.
         """
         uid = _get_uid(request)
         if not uid:
@@ -6206,14 +6291,28 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             body = await request.json()
         except Exception:
             return _err("Не удалось разобрать запрос", 400)
-        f = _persona_fields(body)
-        if not f["persona_name"]:
+        if not isinstance(body, dict):
+            return _err("Не удалось разобрать запрос", 400)
+        if not (validate_string(body.get("persona_name"), max_len=64) or "").strip():
             return _err("Сначала укажите имя персоны", 400)
+        from services import persona_voice as _pv
+
+        def private_unavailable():
+            return _json_resp({"ok": False, "privacy_blocked": True,
+                               "error": _owner_ru("Локальная модель недоступна; внешняя передача запрещена", quiet=True)}, 422)
+
+        # Личные образцы и память не собираем даже в промпт, пока владелец не
+        # открыл их моделям (ai_gateway.DIALOG_AI_EXTERNAL, 28.12 «Открыть и их»)
+        # и нет локальной модели.
+        if not _pv.private_model_ready():
+            return private_unavailable()
+        from services import ai_gateway
+        private = not ai_gateway.DIALOG_AI_EXTERNAL
+        f = _persona_fields(body, local_only=private)
         message = (str(body.get("message") or "").strip()[:500]
                    or "Привет! Как тебе последние новости в твоей теме?")
         from services import chat_warmup as _cw
         from services import persona_engine as _pe
-        from services import persona_voice as _pv
         persona = _pe.PersonaProfile(
             persona_id=0, account_id=0, name=f["persona_name"], bio=f["bio"] or "",
             age=f["age"], interests=f["interests"], speech_style=f["speech_style"],
@@ -6245,7 +6344,7 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                     if mem:
                         voice.prompt += "\n\n" + mem
             except Exception:
-                log.warning("persona_preview uid=%d: память персоны не прочитана", uid)
+                log.warning("persona_preview: память персоны не прочитана")
         # Тот же промпт и та же доводка, что у живой реплики в чате.
         asked = {"id": 1, "sender_name": "Собеседник", "text": message, "is_fleet": False}
         system, user = _cw.build_dialogue_prompt(
@@ -6253,7 +6352,6 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         # Тот же «мотор», что у живой реплики: выбранная модель, смелость, и
         # для «лучшего» — три варианта и судья. Владелец видит и варианты, и
         # почему выбран этот: так настраивают голос, а не гадают.
-        from services import ai_gateway
         n = 3 if f["quality"] == "best" else 1
         try:
             outs = await asyncio.gather(*[ai_gateway.chat(
@@ -6261,17 +6359,19 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                  {"role": "user", "content": user}],
                 task=ai_gateway.TASK_ASSISTANT, owner_id=uid, max_tokens=200,
                 temperature=_pe.temperature_for(persona),
-                prefer_provider=f["ai_provider"], prefer_model=f["ai_model"],
+                prefer_provider=f["ai_provider"], prefer_model=f["ai_model"], local_only=private,
             ) for _ in range(n)])
         except Exception:
-            log.exception("persona_preview uid=%d", uid)
+            log.warning("persona_preview: модель недоступна")
             return _err("ИИ сейчас недоступен — попробуйте позже", 422)
+        if any(r.privacy_blocked for r in outs):
+            return private_unavailable()
         cands = [_pv.enforce_style(_cw.sanitize_reply(r.text), persona)
                  for r in outs if r.text]
         cands = [c for c in cands if c]
         if not cands:
             if not any(r.text for r in outs):
-                return _err("ИИ не ответил: проверьте ключи ИИ в настройках", 422)
+                return _err(("Локальная модель" if private else "ИИ") + " не ответил — попробуйте позже", 422)
             return _err("Ответ модели не прошёл проверку образа — попробуйте ещё раз", 422)
         reply, info = await _pv.pick_best(cands, voice, context=f"Собеседник: {message}",
                                           owner_id=uid, use_judge=len(cands) > 1)
@@ -6302,9 +6402,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         from services import persona_voice as _pv
         try:
             view = await _pv.memory_view(pool, pid, uid, limit=50)
-        except Exception:
+        except Exception as exc:
             log.exception("persona_memory_get uid=%d persona=%d", uid, pid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         if view is None:
             return _err("Не найдено", 404)
         return _json_resp(view)
@@ -6324,9 +6424,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                 "UPDATE persona_profiles SET self_facts=$3, self_facts_at=NOW(), "
                 "updated_at=NOW() WHERE id=$1 AND owner_id=$2 RETURNING id",
                 pid, uid, facts)
-        except Exception:
+        except Exception as exc:
             log.exception("persona_memory_facts uid=%d persona=%d", uid, pid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         if not row:
             return _err("Не найдено", 404)
         return _json_resp({"ok": True, "self_facts": facts or ""})
@@ -6347,9 +6447,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                 "DELETE FROM persona_memory WHERE persona_id=$1 AND owner_id=$2", pid, uid)
             await pool.execute(
                 "DELETE FROM persona_peers WHERE persona_id=$1 AND owner_id=$2", pid, uid)
-        except Exception:
+        except Exception as exc:
             log.exception("persona_memory_forget uid=%d persona=%d", uid, pid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         try:
             n = int(str(res).split()[-1])
         except (ValueError, IndexError):
@@ -6382,9 +6482,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                 "notes_exchanges=exchanges "
                 "WHERE persona_id=$1 AND owner_id=$2 AND peer_tg_id=$3 RETURNING id",
                 pid, uid, peer, notes)
-        except Exception:
+        except Exception as exc:
             log.exception("persona_peer_notes uid=%d persona=%d", uid, pid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         if not row:
             return _err("Не найдено", 404)
         return _json_resp({"ok": True, "notes": notes})
@@ -6401,9 +6501,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             row = await pool.fetchrow(
                 "DELETE FROM persona_peers WHERE persona_id=$1 AND owner_id=$2 "
                 "AND peer_tg_id=$3 RETURNING id", pid, uid, peer)
-        except Exception:
+        except Exception as exc:
             log.exception("persona_peer_forget uid=%d persona=%d", uid, pid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         if not row:
             return _err("Не найдено", 404)
         return _json_resp({"ok": True})
@@ -6423,9 +6523,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                 "SELECT text_enc FROM vault_messages WHERE owner_id=$1 AND direction='out' "
                 "AND NOT is_deleted AND text_enc IS NOT NULL "
                 "ORDER BY COALESCE(msg_date, created_at) DESC LIMIT $2", uid, 600)
-        except Exception:
+        except Exception as exc:
             log.exception("persona_style_from_my_chats uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         samples = _ps.pick_samples([_decrypt(r["text_enc"]) for r in rows],
                                    limit=_ps.SAMPLES_KEEP)
         fp = _ps.fingerprint(samples)
@@ -6440,15 +6540,25 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         uid, pid, err = await _own_persona_id(request)
         if err is not None:
             return err
-        own = await pool.fetchval(
-            "SELECT 1 FROM persona_profiles WHERE id=$1 AND owner_id=$2", pid, uid)
-        if not own:
+        enabled = await pool.fetchval(
+            "SELECT memory_enabled FROM persona_profiles WHERE id=$1 AND owner_id=$2", pid, uid)
+        if enabled is None:
             return _err("Не найдено", 404)
+        if enabled is not True:
+            return _err("Память персоны отключена", 409)
         from services import persona_voice as _pv
-        facts = await _pv.consolidate(pool, pid, owner_id=uid)
-        return _json_resp({"ok": True, "self_facts": facts or "",
-                           "note": "" if facts else
-                           "Пока нечего сжимать: персона ещё не рассказывала о себе"})
+        result = await _pv.consolidate_detailed(pool, pid, owner_id=uid)
+        if result.state == "unavailable":
+            return _json_resp({"ok": False, "privacy_blocked": True,
+                               "error": _owner_ru("Локальная модель недоступна; внешняя передача запрещена", quiet=True)}, 422)
+        if result.state == "not_found":
+            return _err("Не найдено", 404)
+        if result.state == "failed":
+            return _err("Пересборка памяти не подтверждена — попробуйте позже", 422)
+        return _json_resp({"ok": True, "self_facts": result.facts,
+                           "note": ("Пока нечего сжимать: персона ещё не рассказывала о себе"
+                                    if result.state == "no_material" else
+                                    "Новых фактов нет; прежние сохранены" if result.state == "no_facts" else "")})
 
     async def persona_apply_profile(request: web.Request) -> web.Response:
         """Оформить аккаунт персоны под неё: имя и описание из персоны.
@@ -6467,9 +6577,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             row = await pool.fetchrow(
                 "SELECT persona_name, bio, account_id FROM persona_profiles "
                 "WHERE id=$1 AND owner_id=$2", persona_id, uid)
-        except Exception:
+        except Exception as exc:
             log.exception("persona_apply_profile uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         if not row:
             return _err("Не найдено", 404)
         if not row["account_id"]:
@@ -6487,9 +6597,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                                        total_items=1, label=label)
         except PermissionError as exc:
             return _err(str(exc) or "Требуется подписка", 403)
-        except Exception:
+        except Exception as exc:
             log.exception("persona_apply_profile submit uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         return _json_resp({"ok": True, "op_id": op_id, "label": label})
 
     # ── Auto Registrar ─────────────────────────────────────────────────────────
@@ -6548,9 +6658,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                     for r in recent
                 ],
             })
-        except Exception:
+        except Exception as exc:
             log.exception("autoreg_status uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def autoreg_submit(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -6582,9 +6692,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             # Отказ по тарифу (operation_bus.PlanRequiredError) — это НЕ сбой:
             # честный 403 с причиной вместо сырого 500 с внутренним текстом.
             return _err(str(exc) or "Требуется подписка", 403)
-        except Exception:
+        except Exception as exc:
             log.exception("autoreg_submit uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     # ── Phone Checker ─────────────────────────────────────────────────────────
 
@@ -6646,9 +6756,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             # Отказ по тарифу (operation_bus.PlanRequiredError) — это НЕ сбой:
             # честный 403 с причиной вместо сырого 500 с внутренним текстом.
             return _err(str(exc) or "Требуется подписка", 403)
-        except Exception:
+        except Exception as exc:
             log.exception("phone_check_submit uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     # ── Поиск аккаунтов по нику/почте (модуль blackbird) ─────────────────────
 
@@ -6677,9 +6787,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                                "kind": kind, "query": query})
         except PermissionError as exc:
             return _err(str(exc) or "Требуется подписка", 403)
-        except Exception:
+        except Exception as exc:
             log.exception("osint_search_submit uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     # ── Referral Dashboard ────────────────────────────────────────────────────
 
@@ -6700,14 +6810,23 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                    WHERE a.user_id=$1""",
                 uid,
             )
-            referral_count = await pool.fetchval(
-                "SELECT COUNT(*) FROM platform_referrals WHERE referrer_id=$1", uid
-            )
-            paid_count = await pool.fetchval(
-                """SELECT COUNT(*) FROM platform_referrals r
-                   WHERE r.referrer_id=$1 AND r.paid_at IS NOT NULL""",
+            # Все три числа — одним проходом по индексу referrer_id вместо
+            # двух отдельных COUNT. Чипы «🚀 Активны» и «📋 Без активности»
+            # стояли БЕЗ числа, хотя срез за ними есть: человек не знал,
+            # стоит ли туда заходить, и пустой чип вёл в пустой список.
+            # Правила среза здесь ровно те же, что в _ref_st ниже.
+            _ref_agg = await pool.fetchrow(
+                """SELECT COUNT(*) AS all_n,
+                          COUNT(*) FILTER (WHERE r.paid_at IS NOT NULL) AS paid_n,
+                          COUNT(*) FILTER (WHERE r.paid_at IS NULL
+                                             AND r.activated_at IS NOT NULL) AS active_n,
+                          COUNT(*) FILTER (WHERE r.paid_at IS NULL
+                                             AND r.activated_at IS NULL) AS pending_n
+                   FROM platform_referrals r WHERE r.referrer_id=$1""",
                 uid,
             )
+            referral_count = _ref_agg["all_n"] if _ref_agg else 0
+            paid_count = _ref_agg["paid_n"] if _ref_agg else 0
             # Список страницами и со срезом по состоянию. Раньше — последние 20
             # без смещения: рядом стояло «Рефералов: 57», а 21-го не было видно.
             _ref_st = {"paid": " AND r.paid_at IS NOT NULL",
@@ -6758,6 +6877,8 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                 "total_earned": float(amb_row["total_commission"] or 0) if amb_row else 0,
                 "referral_count": int(referral_count or 0),
                 "paid_count": int(paid_count or 0),
+                "active_count": int((_ref_agg and _ref_agg["active_n"]) or 0),
+                "pending_count": int((_ref_agg and _ref_agg["pending_n"]) or 0),
                 "status": st_key,
                 "shown_total": int(shown_total or 0),
                 "page": {"offset": off, "limit": lim,
@@ -6776,9 +6897,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                     for r in top_refs
                 ],
             })
-        except Exception:
+        except Exception as exc:
             log.exception("referral_overview_detail uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     # ── Выплата заработанной комиссии ─────────────────────────────────────────
     #
@@ -6859,9 +6980,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                 "total": total,
                 "page": _page_meta(offset, limit, len(out), total),
             })
-        except Exception:
+        except Exception as exc:
             log.exception("referral_payouts uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def referral_payout_create(request: web.Request) -> web.Response:
         """Заявка на выплату комиссии.
@@ -6891,9 +7012,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             return _err("Сумма должна быть числом", 400)
         try:
             bal = await _payout_balance(uid)
-        except Exception:
+        except Exception as exc:
             log.exception("referral_payout_create balance uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         if amount <= 0:
             amount = bal["available"]
         if amount < _PAYOUT_MIN_USD:
@@ -6914,9 +7035,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         try:
             from database.db import create_payout_request
             req_id = await create_payout_request(pool, uid, amount, method, wallet)
-        except Exception:
+        except Exception as exc:
             log.exception("referral_payout_create uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         return _json_resp({"ok": True, "id": req_id, "amount_usd": amount,
                            "status": "pending",
                            "status_ru": _PAYOUT_STATUS_RU["pending"],
@@ -6967,9 +7088,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                                "waiting_usd": float(waiting),
                                "status": st,
                                "page": _page_meta(offset, limit, len(out), total)})
-        except Exception:
+        except Exception as exc:
             log.exception("admin_payouts uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def admin_payout_decide(request: web.Request) -> web.Response:
         """Решение по заявке: одобрить, отклонить или отметить выплаченной.
@@ -7051,9 +7172,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             return _json_resp({"ok": True, "id": req_id, "status": row["status"],
                                "status_ru": _PAYOUT_STATUS_RU.get(row["status"],
                                                                   row["status"])})
-        except Exception:
+        except Exception as exc:
             log.exception("admin_payout_decide uid=%d req=%s", uid, req_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def admin_security_log(request: web.Request) -> web.Response:
         """Журнал попыток зайти в закрытый раздел — для владельца платформы.
@@ -7113,9 +7234,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                              "n": int(b["n"])} for b in by_type],
                 "page": _page_meta(offset, limit, len(out), total),
             })
-        except Exception:
+        except Exception as exc:
             log.exception("admin_security_log uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     # ── AI Memory ─────────────────────────────────────────────────────────────
 
@@ -7143,9 +7264,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                 {**dict(n), "created_at": n["created_at"].isoformat() if n["created_at"] else None}
                 for n in nodes
             ]})
-        except Exception:
+        except Exception as exc:
             log.exception("nodes_list uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def node_threads(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -7186,9 +7307,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                     for t in threads
                 ],
             })
-        except Exception:
+        except Exception as exc:
             log.exception("node_threads uid=%d node=%d", uid, node_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def node_create(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -7219,9 +7340,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                 uid, tg_chat_id, node_type, name,
             )
             return _json_resp({"id": nid, "ok": True})
-        except Exception:
+        except Exception as exc:
             log.exception("node_create uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def node_delete(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -7236,9 +7357,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                 "DELETE FROM bm_telegram_nodes WHERE id=$1 AND owner_id=$2", node_id, uid
             )
             return _json_resp({"ok": True})
-        except Exception:
+        except Exception as exc:
             log.exception("node_delete uid=%d node=%d", uid, node_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     # ── Gift Transfer ──────────────────────────────────────────────────────────
 
@@ -7466,11 +7587,10 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             _wt = validate_string(body.get("welcome_message"), max_len=2048)
             from services import ab_engine as _ab
             _wvars = _ab.clean_variants(body.get("welcome_variants"))
-            _wvars = [v for v in _wvars if not check_sql_suspicious(v)]
             if _wvars and len(_wvars) >= 2:
                 params["welcome"] = {"variants": _wvars,
                                      "delay": _clamp(body.get("welcome_delay"), 5, 600, 45)}
-            elif _wt and not check_sql_suspicious(_wt):
+            elif _wt:
                 params["welcome"] = {"text": _wt,
                                      "delay": _clamp(body.get("welcome_delay"), 5, 600, 45)}
             # operation_bus.submit() — не сырой INSERT: раньше здесь молча
@@ -7490,9 +7610,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             # Отказ по тарифу (operation_bus.PlanRequiredError) — это НЕ сбой:
             # честный 403 с причиной вместо сырого 500 с внутренним текстом.
             return _err(str(exc) or "Требуется подписка", 403)
-        except Exception:
+        except Exception as exc:
             log.exception("mass_inviter_submit uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
 
 
@@ -7545,17 +7665,22 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             return _err("Unauthorized", 401)
         try:
             rows = await pool.fetch(
-                """SELECT entity_id, entity_type, entity_name, username,
-                          reg_date, method, checked_at, participants_count,
-                          verified, scam, fake, premium,
-                          confidence_lo, confidence_hi, confidence_score, dc_id
-                   FROM reg_check_cache WHERE checked_by=$1
-                   ORDER BY checked_at DESC, entity_id DESC, entity_type
+                """SELECT v.entity_id, v.entity_type, c.entity_name, c.username,
+                          c.reg_date, c.method, v.checked_at, c.participants_count,
+                          c.verified, c.scam, c.fake, c.premium,
+                          c.confidence_lo, c.confidence_hi, c.confidence_score,
+                          c.dc_id
+                   FROM reg_check_views v
+                   JOIN reg_check_cache c
+                     ON c.entity_id = v.entity_id
+                    AND c.entity_type = v.entity_type
+                   WHERE v.owner_id=$1
+                   ORDER BY v.checked_at DESC, v.entity_id DESC, v.entity_type
                    LIMIT $2 OFFSET $3""",
                 uid, _list_limit(request, 30, 1000), _list_offset(request),
             )
             total = await _safe_count(pool,
-                "SELECT COUNT(*) FROM reg_check_cache WHERE checked_by=$1", uid)
+                "SELECT COUNT(*) FROM reg_check_views WHERE owner_id=$1", uid)
             checks = []
             for r in rows:
                 d = dict(r)
@@ -7580,9 +7705,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                         d["confidence_score"] = None
                 checks.append(d)
             return _json_resp({"total": total, "checks": checks})
-        except Exception:
+        except Exception as exc:
             log.exception("reg_check_history uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def reg_check_submit(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -7604,9 +7729,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             # Отказ по тарифу (operation_bus.PlanRequiredError) — это НЕ сбой:
             # честный 403 с причиной вместо сырого 500 с внутренним текстом.
             return _err(str(exc) or "Требуется подписка", 403)
-        except Exception:
+        except Exception as exc:
             log.exception("reg_check_submit uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def entity_analysis_submit(request: web.Request) -> web.Response:
         """Поставить полный разбор объекта (шесть страниц отчёта).
@@ -7640,9 +7765,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             return _json_resp({"ok": True, "op_id": op_id, "label": label})
         except PermissionError as exc:
             return _err(str(exc) or "Требуется подписка", 403)
-        except Exception:
+        except Exception as exc:
             log.exception("entity_analysis_submit uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     # ── DM Campaigns ───────────────────────────────────────────────────────────
 
@@ -7674,6 +7799,11 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             # отправками: раньше на экране было только «0/5000 отправлено», и
             # пользователь не знал, что это недели, а не часы.
             from services.dm_engine import estimate_duration_seconds as _eta
+            # Доля ответов прямо в списке: кампании сравнивают здесь, а не
+            # открывая отчёт каждой по очереди. Один запрос на всю страницу
+            # (services/campaign_replies.py), сбой — просто нет ключа.
+            from services import campaign_replies as _cr
+            _repl = await _cr.for_many(pool, uid, [r["id"] for r in rows])
             out = []
             for r in rows:
                 d = dict(r)
@@ -7694,13 +7824,17 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                 d["remaining"] = _remaining
                 d["eta_seconds"] = _eta(d.get("target_type"), d["pace"], _remaining)
                 d["created_at"] = r["created_at"].isoformat() if r["created_at"] else None
+                _rr = _repl.get(int(r["id"]))
+                if _rr and _rr.get("share") is not None:
+                    d["reply_share"] = _rr["share"]
+                    d["reply_measured"] = _rr["measured"]
                 out.append(d)
             return _json_resp({"campaigns": out, "total": int(total or 0),
                                "status_counts": status_counts,
                                **_page_meta(off, lim, len(rows), total)})
-        except Exception:
+        except Exception as exc:
             log.exception("dm_campaigns_list uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def dm_campaign_create(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -7739,9 +7873,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             try:
                 from services.contacts_hub import repository as _repo
                 _segment_filters = await _repo.get_segment_filters(pool, uid, _seg_id)
-            except Exception:
+            except Exception as exc:
                 log.exception("dm campaign: segment lookup uid=%d seg=%s", uid, target_id)
-                return _err("Не удалось прочитать сегмент", 500)
+                return _owner_reason.response(exc, fallback="Не удалось прочитать сегмент")
             if _segment_filters is None:
                 return _err("Сегмент не найден", 404)
         # IDOR-защита: при таргете на конкретного бота проверяем владение.
@@ -7837,6 +7971,12 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         _nf = (body.get("name_fallback") or "").strip()
         if _nf:
             _params["name_fallback"] = _nf[:32]
+        # A/B-варианты текста (services/dm_variants.py): дополнительные тексты
+        # рядом с основным. Их не было — кампания с одним текстом как прежде.
+        from services import dm_variants as _dv
+        _vs = _dv.clean(body.get("variants"))
+        if _vs:
+            _params["variants"] = _vs
         if cohort_type:
             _params["cohort_type"] = cohort_type
         if import_list:
@@ -7870,9 +8010,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                     uid, name, text, target_type, int(target_id) if target_id else None, total_targets,
                 )
             return _json_resp({"id": row["id"], "total_targets": total_targets})
-        except Exception:
+        except Exception as exc:
             log.exception("dm_campaign_create uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
 
 
@@ -7908,9 +8048,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         from services.organism import spine as _spine
         try:
             ov = await _vl.overview(pool, uid)
-        except Exception:
+        except Exception as exc:
             log.exception("vlayer_overview uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         events = []
         try:
             raw = await _spine.recent_events(
@@ -7975,9 +8115,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             return _err("Контакт не найден", 404)
         try:
             await _vl.mark_purchased(pool, uid, _vl.USER, eid, source="owner")
-        except Exception:
+        except Exception as exc:
             log.exception("vlayer_mark_purchased uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         try:
             from services.contacts_hub.crm_engine import upsert_crm
             await upsert_crm(pool, uid, eid, {"stage": "won"})
@@ -8005,9 +8145,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             return _err("Неверный идентификатор", 400)
         try:
             data = await _vl.entity_history(pool, uid, etype, eid)
-        except Exception:
+        except Exception as exc:
             log.exception("vlayer_entity uid=%s type=%s", uid, etype)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         data["transitions"] = [
             {**t, "at": t["at"].isoformat() if t.get("at") else None}
             for t in data["transitions"]]
@@ -8035,9 +8175,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             return _err("Неизвестная ступень", 400)
         try:
             data = await _vl.segment(pool, uid, value)
-        except Exception:
+        except Exception as exc:
             log.exception("vlayer_segment uid=%s value=%s", uid, value)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         for p in data.get("people", []):
             if p.get("expires_at") is not None:
                 try:
@@ -8062,9 +8202,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         try:
             return _json_resp({"ok": True,
                                **await _vl.analytics(pool, uid, days=days)})
-        except Exception:
+        except Exception as exc:
             log.exception("vlayer_analytics uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     def _vlayer_rules_payload(_vl, rules: dict) -> dict:
         """Правила + всё, что экрану нужно, чтобы их показать по-русски."""
@@ -8110,9 +8250,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             return _err("Нет правил в запросе", 400)
         try:
             rules = await _vl.save_rules(pool, uid, raw)
-        except Exception:
+        except Exception as exc:
             log.exception("vlayer_rules_save uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         return _json_resp(_vlayer_rules_payload(_vl, rules))
 
     async def vlayer_rules_reset(request: web.Request) -> web.Response:
@@ -8123,9 +8263,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         from services import virtual_layer as _vl
         try:
             rules = await _vl.reset_rules(pool, uid)
-        except Exception:
+        except Exception as exc:
             log.exception("vlayer_rules_reset uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         return _json_resp(_vlayer_rules_payload(_vl, rules))
 
     async def vlayer_set_stage(request: web.Request) -> web.Response:
@@ -8162,9 +8302,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             return _err("Контакт не найден", 404)
         try:
             change = await _vl.set_stage(pool, uid, _vl.USER, eid, value)
-        except Exception:
+        except Exception as exc:
             log.exception("vlayer_set_stage uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         # CRM и модель обязаны говорить одно: «Купил» → «Выиграно»,
         # «Потерян» → «Проиграно». Промежуточные ступени CRM не трогаем —
         # у неё свои стадии, и однозначного соответствия нет.
@@ -8331,9 +8471,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
 
         try:
             s = await _rh.save_settings(pool, uid, body)
-        except Exception:
+        except Exception as exc:
             log.exception("rehab_settings_save uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         return _json_resp({"ok": True, "settings": s})
 
     async def rehab_bulk(request: web.Request) -> web.Response:
@@ -8351,9 +8491,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         if action == "restart_stuck":
             try:
                 n = await _rh.restart_all_stuck(pool, uid)
-            except Exception:
+            except Exception as exc:
                 log.exception("rehab_bulk restart uid=%s", uid)
-                return _err(_INTERNAL_ERROR, 500)
+                return _owner_reason.response(exc)
             return _json_resp({"ok": True, "count": n})
         if action in ("pause", "resume"):
             s = await _rh.save_settings(pool, uid, {"paused": action == "pause"})
@@ -8473,9 +8613,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                     for e in events
                 ],
             })
-        except Exception:
+        except Exception as exc:
             log.exception("health_overview uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     # ── Account Shield ─────────────────────────────────────────────────────────
 
@@ -8545,9 +8685,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             return _err("Нечего сохранять")
         try:
             cfg = await _sh.save_shield_config(pool, uid, **fields)
-        except Exception:
+        except Exception as exc:
             log.exception("shield_config_save uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         return _json_resp({"ok": True, "config": cfg.as_dict()})
 
     async def shield_resume(request: web.Request) -> web.Response:
@@ -8563,9 +8703,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         try:
             from services import account_shield as _sh
             ok = await _sh.resume_now(pool, uid, acc_id)
-        except Exception:
+        except Exception as exc:
             log.exception("shield_resume uid=%d acc=%d", uid, acc_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         if not ok:
             return _err("Этот аккаунт щит не останавливал", 404)
         return _json_resp({"ok": True})
@@ -8580,9 +8720,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             # Без бота: итог проверки владелец видит на экране сразу, а
             # уведомления о паузах шлёт фоновый цикл.
             res = await _sh.run_owner(pool, uid, None)
-        except Exception:
+        except Exception as exc:
             log.exception("shield_run_now uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         return _json_resp({"ok": True, **res})
 
     async def shield_summary(request: web.Request) -> web.Response:
@@ -8676,9 +8816,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                     """SELECT id, first_name, username, phone FROM tg_accounts
                        WHERE owner_id=$1 AND id = ANY($2::int[]) ORDER BY id""",
                     uid, list(cfg_obj.exempt_account_ids))
-        except Exception:
+        except Exception as exc:
             log.exception("shield_summary uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         # Сигналы атаки (services/account_alarm): журнал и аккаунты, которым
         # нужно действие владельца прямо сейчас. Сбой — пустые списки, а не
         # 500 всего экрана: щит важнее журнала.
@@ -8799,9 +8939,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                 "WHERE owner_id=$1", uid)
             report.update({"niches_total": max(int(niches_total or 0), len(niches))})
             return _json_resp(report)
-        except Exception:
+        except Exception as exc:
             log.exception("ad_intel_market uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def ad_intel_overview(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -8844,9 +8984,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                    FROM ad_advertisers WHERE owner_id=$1""",
                 uid,
             )
-        except Exception:
+        except Exception as exc:
             log.exception("ad_intel_overview uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         # Следующий слой рынка — подсказка, не основа экрана: её сбой не
         # должен ронять сводку.
         try:
@@ -8963,10 +9103,10 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             # честный 403 с причиной вместо сырого 500 с внутренним текстом.
             if not queued:
                 return _err(str(exc) or "Требуется подписка", 403)
-        except Exception:
+        except Exception as exc:
             log.exception("ad_intel_add_channel uid=%d", uid)
             if not queued:
-                return _err(_INTERNAL_ERROR, 500)
+                return _owner_reason.response(exc)
         return _json_resp({
             "ok": True, "op_id": queued[0]["op_id"],
             "label": f"Разведка рекламы @{queued[0]['channel']}",
@@ -8991,9 +9131,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                 sort=qy.get("sort", "quality"), only_clean=qy.get("clean") == "1",
                 budget_rub=_q_int(request, "budget", 0),
                 limit=_q_int(request, "limit", 50), offset=_q_int(request, "offset", 0))
-        except Exception:
+        except Exception as exc:
             log.exception("ad_intel_channels uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         return _json_resp(data)
 
     async def ad_intel_channel_detail(request: web.Request) -> web.Response:
@@ -9003,9 +9143,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         from services import ad_intelligence as _ai
         try:
             data = await _ai.channel_detail(pool, uid, request.match_info["username"])
-        except Exception:
+        except Exception as exc:
             log.exception("ad_intel_channel_detail uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         if not data:
             return _err("Канала нет на разведке", 404)
         return _json_resp(data)
@@ -9028,9 +9168,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                                        total_items=1, label=label)
         except PermissionError as exc:
             return _err(str(exc) or "Требуется подписка", 403)
-        except Exception:
+        except Exception as exc:
             log.exception("ad_intel_channel_rescan uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         return _json_resp({"ok": True, "op_id": op_id, "label": label})
 
     async def ad_intel_channel_auto(request: web.Request) -> web.Response:
@@ -9047,9 +9187,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         from services import ad_intelligence as _ai
         try:
             ok = await _ai.set_auto_rescan(pool, uid, request.match_info["username"], on)
-        except Exception:
+        except Exception as exc:
             log.exception("ad_intel_channel_auto uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         if not ok:
             return _err("Канала нет на разведке", 404)
         return _json_resp({"ok": True, "auto_rescan": on})
@@ -9061,9 +9201,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         from services import ad_intelligence as _ai
         try:
             ok = await _ai.delete_channel(pool, uid, request.match_info["username"])
-        except Exception:
+        except Exception as exc:
             log.exception("ad_intel_channel_delete uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         if not ok:
             return _err("Канала нет на разведке", 404)
         return _json_resp({"ok": True})
@@ -9079,9 +9219,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                 pool, uid, q=qy.get("q", ""), kind=qy.get("kind", ""),
                 sort=qy.get("sort", "placements"),
                 limit=_q_int(request, "limit", 50), offset=_q_int(request, "offset", 0))
-        except Exception:
+        except Exception as exc:
             log.exception("ad_intel_advertisers uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         return _json_resp(data)
 
     async def ad_intel_advertiser_detail(request: web.Request) -> web.Response:
@@ -9091,9 +9231,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         from services import ad_intelligence as _ai
         try:
             data = await _ai.advertiser_detail(pool, uid, request.match_info["username"])
-        except Exception:
+        except Exception as exc:
             log.exception("ad_intel_advertiser_detail uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         if not data:
             return _err("Такого рекламодателя в разведке нет", 404)
         return _json_resp(data)
@@ -9109,9 +9249,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                 pool, uid, q=qy.get("q", ""), erid_only=qy.get("erid") == "1",
                 days=_q_int(request, "days", 0),
                 limit=_q_int(request, "limit", 50), offset=_q_int(request, "offset", 0))
-        except Exception:
+        except Exception as exc:
             log.exception("ad_intel_ads uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         return _json_resp(data)
 
     # ── Network / Cluster Overview ─────────────────────────────────────────────
@@ -9138,9 +9278,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                    WHERE rs.id=$1 AND mb.added_by=$2""",
                 session_id, uid,
             )
-        except Exception:
+        except Exception as exc:
             log.exception("relay_session_messages ownership uid=%d sess=%d", uid, session_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         if not row:
             return _err("Не найдено", 404)
         try:
@@ -9152,9 +9292,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             )
             total = await _safe_count(pool,
                 "SELECT COUNT(*) FROM relay_messages WHERE session_id=$1", session_id)
-        except Exception:
+        except Exception as exc:
             log.exception("relay_session_messages msgs uid=%d sess=%d", uid, session_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         return _json_resp({"total": total, "messages": [
             {
                 "id": r["id"],
@@ -9231,9 +9371,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                 uid, description,
                 __import__("json").dumps(context) if context else None,
             )
-        except Exception:
+        except Exception as exc:
             log.exception("submit_error_report uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         return _json_resp({"ok": True, "report_id": report_id})
 
     async def my_error_reports(request: web.Request) -> web.Response:
@@ -9255,9 +9395,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                 "LIMIT $2 OFFSET $3",
                 uid, limit, offset,
             )
-        except Exception:
+        except Exception as exc:
             log.exception("my_error_reports uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         # Описание целиком, а не первые 120 символов: отправитель не мог
         # перечитать, что именно он написал, — а именно это и нужно, когда
         # отчёт обрастает ответом. `notes` — единственный канал ответа
@@ -9333,9 +9473,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                    RETURNING id""",
                 uid, username, label)
             return _json_resp({"ok": True, "id": row["id"]})
-        except Exception:
+        except Exception as exc:
             log.exception("add_competitor uid=%d", uid)
-            return _err("Не удалось добавить конкурента", 500)
+            return _owner_reason.response(exc, fallback="Не удалось добавить конкурента")
 
     async def refresh_competitors(request: web.Request) -> web.Response:
         """Обновить подписчиков у конкурентов (всех или по ids) — в фоне.
@@ -9374,9 +9514,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             await pool.execute(
                 "DELETE FROM competitors WHERE id=$1 AND owner_id=$2", comp_id, uid)
             return _json_resp({"ok": True})
-        except Exception:
+        except Exception as exc:
             log.exception("delete_competitor")
-            return _err("Не удалось удалить", 500)
+            return _owner_reason.response(exc, fallback="Не удалось удалить")
 
     # ── Network Broadcast (all bots) ──────────────────────────────────────────
 
@@ -9453,9 +9593,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             # Ban Weather (ImmunityBlockedError) — это НЕ сбой: честный 403 с
             # причиной вместо сырого 500 с внутренним текстом.
             return _err(str(exc) or "Требуется подписка", 403)
-        except Exception:
+        except Exception as exc:
             log.exception("network_broadcast op_queue uid=%d", uid)
-            return _err("Не удалось поставить рассылку в очередь", 500)
+            return _owner_reason.response(exc, fallback="Не удалось поставить рассылку в очередь")
 
     # ── CRM Contacts ─────────────────────────────────────────────────────────
 
@@ -9492,9 +9632,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             if not row:
                 return _err("Не найдено или уже выполнено", 404)
             return _json_resp({"ok": True})
-        except Exception:
+        except Exception as exc:
             log.exception("cancel_schedule")
-            return _err("Не удалось отменить", 500)
+            return _owner_reason.response(exc, fallback="Не удалось отменить")
 
     # ── Templates ────────────────────────────────────────────────────────────
 
@@ -9616,8 +9756,6 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         from services import postbot as _postbot
         if _postbot.has_explicit_intent(text) and not _postbot.parse_reference(text):
             return _err("Неверный формат: укажите @PostBot и один код публикации", 400)
-        if check_sql_suspicious(text):
-            return _err("Недопустимые символы в тексте")
         if delay not in (5, 30, 60, -1):
             delay = 30
         # Count target channels
@@ -9677,7 +9815,8 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             if _postbot.has_explicit_intent(text):
                 return _err("У поста @PostBot свои вложения: уберите описание картинки", 400)
             if not _ai_image_available():
-                return _err("Генерация картинок не подключена: нужен ключ OpenAI или Gemini", 400)
+                from services import va_image
+                return _err(va_image.unavailable_reason(), 400)
             params["media_prompt"] = _mprompt
             params["media_type"] = "photo"
             # «Без картинки не публиковать»: иначе при сбое генерации пост
@@ -9727,9 +9866,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             # Отказ по тарифу (operation_bus.PlanRequiredError) — это НЕ сбой:
             # честный 403 с причиной вместо сырого 500 с внутренним текстом.
             return _err(str(exc) or "Требуется подписка", 403)
-        except Exception:
+        except Exception as exc:
             log.exception("mass_publish uid=%d", uid)
-            return _err("Не удалось поставить массовую публикацию в очередь", 500)
+            return _owner_reason.response(exc, fallback="Не удалось поставить массовую публикацию в очередь")
 
     # ── Проверка ограничений/теневого бана наших каналов/чатов/ботов ───────
     async def check_owned_restrictions_targets(request: web.Request) -> web.Response:
@@ -9791,9 +9930,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             return _json_resp({"ok": True, "op_id": op_id, "total": total})
         except PermissionError as exc:
             return _err(str(exc) or "Требуется подписка", 403)
-        except Exception:
+        except Exception as exc:
             log.exception("check_owned_restrictions uid=%d", uid)
-            return _err("Не удалось поставить проверку в очередь", 500)
+            return _owner_reason.response(exc, fallback="Не удалось поставить проверку в очередь")
 
     async def restrictions_dead(request: web.Request) -> web.Response:
         """Недоступные при последней проверке ресурсы владельца и ID проверки."""
@@ -10082,9 +10221,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             return _json_resp({"ok": True, "op_id": op_id, "total": total})
         except PermissionError as exc:
             return _err(str(exc) or "Требуется подписка", 403)
-        except Exception:
+        except Exception as exc:
             log.exception("check_bot_geoban uid=%d", uid)
-            return _err("Не удалось поставить проверку в очередь", 500)
+            return _owner_reason.response(exc, fallback="Не удалось поставить проверку в очередь")
 
     # ── Редактор канала (Virtual Channel Administrator) ────────────────────
     # Правила редактора задавались только в коде (save_profile), а подсказка
@@ -10199,9 +10338,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             return _err("Общие правила не удаляются — их можно только изменить", 400)
         try:
             removed = await _cbs.delete_profile(pool, uid, key)
-        except Exception:
+        except Exception as exc:
             log.exception("editorial_policy_reset uid=%s", uid)
-            return _err("Не удалось вернуть общие правила, попробуйте ещё раз", 500)
+            return _owner_reason.response(exc, fallback="Не удалось вернуть общие правила, попробуйте ещё раз")
         return _json_resp({"ok": True, "removed": removed})
 
     async def editorial_review_draft(request: web.Request) -> web.Response:
@@ -10517,14 +10656,14 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                                    data.get("tz"))
                 except Exception as _qe_exc:
                     log.warning("settings quiet hours save failed uid=%d: %s", uid, _qe_exc)
-                    return _err(_INTERNAL_ERROR, 500)
+                    return _owner_reason.response(_qe_exc)
             return _json_resp({"ok": True})
         except Exception as e:
             _bad = bad_body_response(request, e)
             if _bad is not None:
                 return _bad
             log.warning("user_settings_save uid=%d: %s", uid, e)
-            return _err("Не удалось сохранить", 500)
+            return _owner_reason.response(e, fallback="Не удалось сохранить")
 
     async def payments_history(request: web.Request) -> web.Response:
         """История оплат владельца, страницами и с общим числом.
@@ -10605,9 +10744,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             # Было — голый массив; экран показывал первые 50 как «всё, что есть».
             # Теперь ответ несёт настоящий итог (потребитель один — mini_app).
             return _json_resp({"items": [dict(r) for r in rows], "total": total})
-        except Exception:
+        except Exception as exc:
             log.exception("asset_templates_list uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
 
 
@@ -10645,7 +10784,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         from services import anomaly_detector
         n = await anomaly_detector.resolve_all_anomalies(pool, uid)
         if n < 0:
-            return _err(_INTERNAL_ERROR, 500)
+            # Отказ движка, а не исключение: «Повторите позже» здесь неверно —
+            # повтор ничего не изменит, пока не ответит база.
+            return _err("Отметки не сняты: не удалось записать в базу.", 500)
         return _json_resp({"ok": True, "resolved": n})
 
     async def infra_health_mute(request: web.Request) -> web.Response:
@@ -10670,7 +10811,7 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         if hours is None:
             return _err("Срок — от 0 до 720 часов")
         if not await anomaly_detector.mute(pool, uid, a_type, hours):
-            return _err(_INTERNAL_ERROR, 500)
+            return _err("Напоминание не отложено: не удалось записать в базу.", 500)
         return _json_resp({"ok": True, "hours": hours})
 
     async def infra_health_overview(request: web.Request) -> web.Response:
@@ -10732,13 +10873,91 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         # починок за сутки» выглядели одинаково.
         rec_total = await _safe_count(
             pool, "SELECT COUNT(*) FROM recovery_events WHERE owner_id=$1", uid)
+        # Оценка здоровья 0–100 и её тренд. Это число считает
+        # `recovery_engine.take_health_snapshot`, бот печатает его первой
+        # строкой «Здоровья инфраструктуры» — а на экране его не было вовсе:
+        # владелец видел список находок, но не видел, стало лучше или хуже.
+        # Считаем только на первой странице: «показать ещё» листает журнал
+        # починок, и пересчитывать из-за него снимок незачем.
+        health: dict = {}
+        if not rec_offset:
+            try:
+                from services import recovery_engine as _rec
+
+                cur = await _rec.get_current_health(pool, uid)
+                score = cur.get("health_score")
+                trend = await _safe_fetch(
+                    pool,
+                    "SELECT health_score, snapshot_at FROM system_health_snapshots "
+                    "WHERE owner_id=$1 ORDER BY snapshot_at DESC LIMIT 24", uid)
+                points = [
+                    {"score": int(r["health_score"] or 0), "at": r["snapshot_at"]}
+                    for r in reversed(trend or []) if r["health_score"] is not None
+                ]
+                scores = [p["score"] for p in points]
+                health = {
+                    "score": int(score) if score is not None else None,
+                    "trend": points,
+                    "min": min(scores) if scores else None,
+                    "max": max(scores) if scores else None,
+                    "avg": round(sum(scores) / len(scores)) if scores else None,
+                }
+            except Exception:
+                log.exception("infra_health_overview health uid=%d", uid)
+                health = {}
         return _json_resp({
             "alerts": alerts,
+            "health": health,
             "recovery": [dict(r) for r in recovery],
             "recovery_total": rec_total,
             "recovery_page": _page_meta(rec_offset, rec_limit,
                                         len(recovery), rec_total),
         })
+
+    async def infra_health_recover(request: web.Request) -> web.Response:
+        """Запустить самопочинку сейчас — то, что в боте делает «🔄 Запустить».
+
+        Движок самовосстановления (`recovery_engine`) чинит аккаунты, прокси,
+        очередь и зависшие операции сам раз в пятнадцать минут, и ПРОСИТЬ его
+        пройтись сейчас можно было только из бота. Владельцу, который смотрит
+        на оповещение в мини-аппе, оставалось ждать следующего цикла.
+
+        Два тапа подряд не дают двух прогонов: прогон идёт под
+        `pg_try_advisory_xact_lock` по владельцу, и второй получает честный
+        отказ, а не вторую попытку чинить то же самое (переназначение прокси и
+        охлаждение аккаунта идемпотентны не везде).
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        from services import recovery_engine as _rec
+        try:
+            async with pool.acquire() as conn:
+                async with conn.transaction():
+                    got = await conn.fetchval(
+                        "SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0))",
+                        f"infra-recover:{uid}")
+                    if not got:
+                        return _err("Самопочинка уже идёт — подождите, она вот-вот "
+                                    "закончится", 409)
+                    actions = await _rec.recover_now(pool, uid)
+        except Exception:
+            log.exception("infra_health_recover uid=%d", uid)
+            return _err("Не удалось запустить самопочинку", 500)
+        rows = [{
+            "recovery_type": a.recovery_type,
+            "target_type": a.target_type,
+            "target_id": a.target_id,
+            "action": a.action,
+            "status": a.status,
+            "severity": a.severity,
+            "label": str((a.details or {}).get("label") or "")[:120],
+        } for a in actions]
+        counts: dict[str, int] = {}
+        for a in actions:
+            counts[a.status] = counts.get(a.status, 0) + 1
+        return _json_resp({"ok": True, "total": len(rows),
+                           "counts": counts, "actions": rows[:20]})
 
     # ── Swarm ─────────────────────────────────────────────────────────────────
 
@@ -10771,9 +10990,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                 """,
                 uid, limit, offset,
             )
-        except Exception:
+        except Exception as exc:
             log.exception("swarm_metrics uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         total = await _safe_count(
             pool, "SELECT COUNT(*) FROM managed_bots "
                   "WHERE added_by=$1 AND deleted_at IS NULL", uid)
@@ -10805,9 +11024,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                 "SELECT COUNT(*) FROM presence_packs WHERE owner_id=$1", uid)
             # Было — голый массив; плитка «N пакетов» считала показанное, а не всё.
             return _json_resp({"items": [dict(r) for r in rows], "total": total})
-        except Exception:
+        except Exception as exc:
             log.exception("presence_packs_list uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
 
 
@@ -10915,9 +11134,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             # Отказ по тарифу (operation_bus.PlanRequiredError) — это НЕ сбой:
             # честный 403 с причиной вместо сырого 500 с внутренним текстом.
             return _err(str(exc) or "Требуется подписка", 403)
-        except Exception:
+        except Exception as exc:
             log.exception("global_presence_bulk_apply uid=%d plan=%d", uid, plan_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     # ── Mass Ops ──────────────────────────────────────────────────────────────
 
@@ -10936,9 +11155,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                 uid,
             )
             return _json_resp([dict(r) for r in rows])
-        except Exception:
+        except Exception as exc:
             log.exception("mass_ops_overview uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     # ── Ecosystems ────────────────────────────────────────────────────────────
 
@@ -10981,9 +11200,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                 "SELECT COUNT(*) FROM managed_channels WHERE owner_id=$1", uid)
             # Было — голый массив; экран показывал 20 последних как весь список.
             return _json_resp({"items": [dict(r) for r in rows], "total": total})
-        except Exception:
+        except Exception as exc:
             log.exception("channel_factory_recent uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     # ── Physics Hub ──────────────────────────────────────────────────────────
 
@@ -11014,9 +11233,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                 d["factors"] = _parse_factors(d.get("factors"))
                 out.append(d)
             return _json_resp(out)
-        except Exception:
+        except Exception as exc:
             log.exception("physics_overview uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def physics_account_telemetry(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -11043,9 +11262,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                 account_id,
             )
             return _json_resp([dict(r) for r in rows])
-        except Exception:
+        except Exception as exc:
             log.exception("physics_account_telemetry uid=%d acc=%d", uid, account_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     # ── Graph Hub ─────────────────────────────────────────────────────────────
 
@@ -11081,9 +11300,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                 uid,
             )
             return _json_resp(dict(stats) if stats else {"nodes": 0, "edges": 0, "strong_overlaps": 0})
-        except Exception:
+        except Exception as exc:
             log.exception("graph_stats uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     # Условие «узел принадлежит владельцу» — четыре подзапроса через OR, и
     # оно обязано стоять в ОБОИХ запросах: в странице и в итоге. Разойдись
@@ -11139,9 +11358,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             if total is not None:
                 out["total"] = total
             return _json_resp(out)
-        except Exception:
+        except Exception as exc:
             log.exception("graph_overlaps uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     # ── Compliance Hub ────────────────────────────────────────────────────────
 
@@ -11181,9 +11400,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                 "group": group,
                 "report": report or {},
             })
-        except Exception:
+        except Exception as exc:
             log.exception("compliance_overview uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def compliance_export(request: web.Request) -> web.Response:
         """Текстовый отчёт соответствия за период (для выгрузки/аудита)."""
@@ -11199,9 +11418,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             from services import compliance_engine
             text = await compliance_engine.export_text(pool, uid, days=days)
             return _json_resp({"text": text, "days": days})
-        except Exception:
+        except Exception as exc:
             log.exception("compliance_export uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     # ── Content Cloner ───────────────────────────────────────────────────────
 
@@ -11227,9 +11446,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                 "ORDER BY created_at DESC, id DESC LIMIT $2 OFFSET $3",
                 uid, limit, offset,
             )
-        except Exception:
+        except Exception as exc:
             log.exception("content_cloner_history uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         total = await _safe_count(pool,
             "SELECT COUNT(*) FROM operation_queue "
             "WHERE owner_id=$1 AND op_type='content_clone'", uid)
@@ -11324,9 +11543,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             # Отказ по тарифу (operation_bus.PlanRequiredError) — это НЕ сбой:
             # честный 403 с причиной вместо сырого 500 с внутренним текстом.
             return _err(str(exc) or "Требуется подписка", 403)
-        except Exception:
+        except Exception as exc:
             log.exception("content_cloner_submit uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     # ── Clone Adapt ───────────────────────────────────────────────────────────
 
@@ -11355,9 +11574,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                 uid,
             )
             return _json_resp([dict(r) for r in rows])
-        except Exception:
+        except Exception as exc:
             log.exception("content_meshes_list uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
 
 
@@ -11543,7 +11762,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                               total_items, done_items, status, error_msg, finished_at,
                               COALESCE(result->>'summary', result->>'reason') AS summary,
                               (result->>'project_publish_scope_refused' IS NOT NULL
-                               OR result->>'recurring_stop_reason' IS NOT NULL) AS project_review_required
+                               OR result->>'recurring_stop_reason' IS NOT NULL) AS project_review_required,
+                              (op_type='community_publish' AND
+                               result->'community_publication_unconfirmed'='true'::jsonb) AS publication_hold
                        FROM operation_queue WHERE owner_id=$1
                          AND (status IN ('done','partial','failed')
                               OR (status = 'cancelled' AND result IS NOT NULL
@@ -11616,9 +11837,10 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                         # Следующий шаг прямо на плашке итога — в т.ч.
                         # связка с другим модулем (services/op_chain).
                         "project_review_required": bool(op.get("project_review_required")),
+                        "publication_hold": bool(op.get("publication_hold")),
                         # Cancellation's finished_at is the request time, not the stop.
                         **({"lifecycle": "stopped"} if op_status.stop_requested(op) else {}),
-                        "quick_actions": ([] if op_status.stop_requested(op)
+                        "quick_actions": ([] if op_status.stop_requested(op) or op.get("publication_hold")
                                           else await actions_for(pool, uid, op, action_context)),
                     })
                 while len(_seen_order) > 500:
@@ -11737,6 +11959,8 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
     # ── Прокси ───────────────────────────────────────────────────────────────
     from services import mini_app_community_builder
     mini_app_community_builder.setup_routes(app, pool)
+    from services import mini_app_community_core
+    mini_app_community_core.setup_routes(app, pool)
     mini_app_proxies.setup_routes(app, pool)
     mini_app_uch.setup_routes(app, pool)
     from services import mini_app_contact_agent
@@ -11757,6 +11981,20 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
     mini_app_ton_wallet.setup_routes(app, pool)
     mini_app_agent_bridge.setup_routes(app, pool)
     mini_app_bots.setup_routes(app, pool)
+    # Правила «триггер → действие» бота: раньше только в боте (CRM → Автоматизация).
+    from services import mini_app_bot_automation
+    mini_app_bot_automation.setup_routes(app, pool)
+    # Сессии прогрева, заведённые в боте: список, журнал, пауза, удаление.
+    from services import mini_app_warmup_sessions
+    mini_app_warmup_sessions.setup_routes(app, pool)
+    # Частые слова подписчиков бота (keyword_stats): раньше только в боте.
+    from services import mini_app_bot_words
+    mini_app_bot_words.setup_routes(app, pool)
+    from services import mini_app_template_ai
+    mini_app_template_ai.setup_routes(app, pool)
+    # Проект аккаунта (tg_accounts.project): раньше менялся только в боте.
+    from services import mini_app_account_project
+    mini_app_account_project.setup_routes(app, pool)
     from services import mini_app_loadtest
     mini_app_loadtest.setup_routes(app, pool)
     from services import mini_app_bot_settings
@@ -11766,8 +12004,22 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
     mini_app_invite.setup_routes(app, pool)
     mini_app_channels.setup_routes(app, pool)
     mini_app_notify_routes.setup_routes(app, pool)
+    from services import mini_app_notify_topics
+    mini_app_notify_topics.setup_routes(app, pool)
+    from services import mini_app_direct_invite
+    mini_app_direct_invite.setup_routes(app, pool)
+    from services import mini_app_geo_os
+    mini_app_geo_os.setup_routes(app, pool)
     from services import mini_app_leads
     mini_app_leads.setup_routes(app, pool)
+    from services import mini_app_lead_actions
+    mini_app_lead_actions.setup_routes(app, pool)
+    # CRM: сводка, книга продаж, паспорт, архив, QR для кассы, сайт — раньше только в боте.
+    from services import mini_app_crm_tools
+    mini_app_crm_tools.setup_routes(app, pool)
+    # Пульт продаж: «Взять диалог» / «Вернуть боту» и ответ клиенту — раньше только в боте.
+    from services import mini_app_sales_desk
+    mini_app_sales_desk.setup_routes(app, pool)
     from services import mini_app_crm_inbound
     crm_alert_get, crm_alert_post = mini_app_crm_inbound.make_handlers(pool)
     # Путь ЛИТЕРАЛОМ в одной строке (как и у mini_app_operation_timing):
@@ -11803,7 +12055,12 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
     # Ферма отлёжки ресурсов (services/mini_app_farm.py).
     from services import mini_app_farm
     mini_app_farm.setup_routes(app, pool)
+    # Паспорта, версии, черновики и модель отказов (services/resource_lifecycle).
+    from services import mini_app_resource_lifecycle
+    mini_app_resource_lifecycle.setup_routes(app, pool)
     mini_app_accounts.setup_routes(app, pool)
+    from services import mini_app_account_extras
+    mini_app_account_extras.setup_routes(app, pool)
     mini_app_links.setup_routes(app, pool)
     mini_app_deals_board.setup_routes(app, pool)
     from services import mini_app_sales_insights
@@ -11812,6 +12069,10 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
     mini_app_find.setup_routes(app, pool)
     from services import mini_app_saved_views
     mini_app_saved_views.setup_routes(app, pool)
+    from services import mini_app_targets
+    mini_app_targets.setup_routes(app, pool)
+    from services import mini_app_op_templates
+    mini_app_op_templates.setup_routes(app, pool)
     mini_app_fleet.setup_routes(app, pool)
     from services import mini_app_infra
     mini_app_infra.setup_routes(app, pool)
@@ -11836,9 +12097,18 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
     from services import ai_predict
     ai_predict.setup_routes(app, pool)
     mini_app_networks.setup_routes(app, pool)
+    from services import mini_app_network_routing
+    mini_app_network_routing.setup_routes(app, pool)
     mini_app_mp.setup_routes(app, pool)
     mini_app_integrations.setup_routes(app, pool)
     mini_app_mimvox.setup_routes(app, pool)
+    # Обещания по всем клиентам одним экраном (services/mini_app_promises).
+    from services import mini_app_promises
+    mini_app_promises.setup_routes(app, pool)
+
+    # Цифры экрана «Рост продаж» прямо в приложении (services/mini_app_sales_growth).
+    from services import mini_app_sales_growth
+    mini_app_sales_growth.setup_routes(app, pool)
     mini_app_cf.setup_routes(app, pool)
     mini_app_content.setup_routes(app, pool)
     mini_app_clone_adapt.setup_routes(app, pool)
@@ -11847,6 +12117,23 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
     mini_app_media.setup_routes(app, pool)
     mini_app_va.setup_routes(app, pool)
     mini_app_monitor.setup_routes(app, pool)
+    from services import mini_app_entity_follows
+    mini_app_entity_follows.setup_routes(app, pool)
+    # SEO-пульс бота: проверка как в боте и история с «что изменилось».
+    from services import mini_app_seo_pulse
+    mini_app_seo_pulse.setup_routes(app, pool)
+    # История целей навигатора: цели из бота, статусы и сравнение стратегий.
+    from services import mini_app_intents
+    mini_app_intents.setup_routes(app, pool)
+    # Бизнес-бот аккаунта: кого видит бот и «Отключить» (services/mini_app_business_bot).
+    from services import mini_app_business_bot
+    mini_app_business_bot.setup_routes(app, pool)
+    # «Держать в сети»: режимы аккаунта и флота (services/mini_app_keep_online).
+    from services import mini_app_keep_online
+    mini_app_keep_online.setup_routes(app, pool)
+    # Раскладка после проверки аккаунтов (R8, services/mini_app_check_groups).
+    from services import mini_app_check_groups
+    mini_app_check_groups.setup_routes(app, pool)
     mini_app_keywords.setup_routes(app, pool)
     mini_app_resource_activity.setup_routes(app, pool)
     mini_app_planner.setup_routes(app, pool)
@@ -12073,6 +12360,10 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
     # Bot Webhook
     # Reg Checker
     app.router.add_get("/api/miniapp/reg_check/history", reg_check_history)
+    # Наблюдение за объектами живёт одной дверью в
+    # services/mini_app_entity_follows.py: ветка продукта и эта ветка завели
+    # одни и те же маршруты независимо, а два набора на один путь — это
+    # «последний побеждает», то есть молчаливая поломка одного из экранов.
     app.router.add_post("/api/miniapp/reg_check", reg_check_submit)
     app.router.add_post("/api/miniapp/entity_analysis", entity_analysis_submit)
     # Asset Templates
@@ -12081,6 +12372,7 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
     app.router.add_get("/api/miniapp/infra_health", infra_health_overview)
     app.router.add_post("/api/miniapp/infra_health/anomaly/{anomaly_id}/resolve", infra_health_resolve)
     app.router.add_post("/api/miniapp/infra_health/resolve_all", infra_health_resolve_all)
+    app.router.add_post("/api/miniapp/infra_health/recover", infra_health_recover)
     app.router.add_post("/api/miniapp/infra_health/mute/{anomaly_type}", infra_health_mute)
     # Swarm
     app.router.add_get("/api/miniapp/swarm", swarm_metrics)
@@ -12129,9 +12421,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             # «всё в порядке», пока воркер стоит на паузе.
             status = await _opw.circuit_breaker_status(uid)
             return _json_resp(status)
-        except Exception:
+        except Exception as exc:
             log.exception("circuit_breaker_status")
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
 
     async def ecosystem_recommendations(request: web.Request) -> web.Response:
@@ -12142,9 +12434,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             from services import ecosystem_brain as _eb
             recs = await _eb.get_ecosystem_recommendations(pool, uid)
             return _json_resp({"recommendations": recs})
-        except Exception:
+        except Exception as exc:
             log.exception("ecosystem_recommendations")
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
 
     @_cached_user(ttl=15, stale=120)
@@ -12200,17 +12492,23 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                 log.debug("next_actions feedback applied", exc_info=True)
             return _json_resp(result)
         except _obus.DeadLetterSourceBusy:
-            log.warning("next_actions: источник повтора занят")
-            return _err("Не удалось подтвердить источник повтора. Повтор не запущен; попробуйте позже.", 503)
-        except _obus.DeadLetterReceiptPending as exc:
-            return _err(str(exc), 409)
+            # Текст отказа — КОНСТАНТА движка, а не текст исключения: сторож
+            # русских отказов не может знать, что внутри всегда русская фраза,
+            # и однажды вычисленным текстом окажется англоязычное сообщение
+            # библиотеки. Плюс строка в журнал: отказ 5xx без следа — это
+            # поломка, о которой не узнает никто.
+            log.warning("повтор не подтверждён: источник занят uid=%s", uid)
+            return _err(_obus.DEAD_LETTER_SOURCE_BUSY_MESSAGE, 503)
+        except _obus.DeadLetterReceiptPending:
+            log.warning("повтор не подтверждён: квитанция в пути uid=%s", uid)
+            return _err(_obus.DEAD_LETTER_RECEIPT_PENDING_MESSAGE, 409)
         except PermissionError as exc:
             # Нет подписки или предохранитель Ban Weather — честный отказ с
             # причиной, а не «не удалось».
             return _err(str(exc) or "Требуется подписка", 403)
-        except Exception:
+        except Exception as exc:
             log.exception("next_actions_apply id=%s uid=%s", action_id, uid)
-            return _err("Не удалось применить действие", 500)
+            return _owner_reason.response(exc, fallback="Не удалось применить действие")
 
     async def next_actions_feedback(request: web.Request) -> web.Response:
         """Реакция на подсказку Copilot: opened | snoozed. Копайлот поднимает
@@ -12233,9 +12531,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             if not ok:
                 return _err("Не указана подсказка", 400)
             return _json_resp({"ok": True})
-        except Exception:
+        except Exception as exc:
             log.exception("next_actions_feedback uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def op_chain_launch(request: web.Request) -> web.Response:
         """Запустить связку «итог операции → следующий модуль» в одно нажатие.
@@ -12382,6 +12680,10 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                 "timestamp": r["occurred_at"].isoformat() if r["occurred_at"] else None,
             } for r in (act_rows or [])]
 
+            # An incomplete primary read is not an empty workspace. The optional
+            # health/SEO/geo sections below retain their separate fail-soft policy.
+            if (_DEGRADED.get() or [0])[0]:
+                return _err("Часть данных аналитики не загрузилась. Повторите запрос.", 503)
             return _json_resp({
                 # KPI (реальные) — фронт-плитки перелейблены под них
                 "total_subscribers": aud_total,      # 👥 Аудитория
@@ -12405,9 +12707,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                 "seo": await _seo_vitals(uid),
                 "geo": await _geo_vitals(uid),
             })
-        except Exception:
+        except Exception as exc:
             log.exception("dashboard_realtime uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def _seo_vitals(uid: int) -> dict:
         """SEO-орган: ключи на отслеживании + непринятые авто-подсказки реоптимизации
@@ -12544,9 +12846,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                 "avg_engagement": avg_eng, "segments": segments,
                 "insights": insights, "heatmap": heatmap,
             })
-        except Exception:
+        except Exception as exc:
             log.exception("audience_analytics uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def audience_segment_members(request: web.Request) -> web.Response:
         """Кто именно в сегменте аудитории.
@@ -12562,11 +12864,24 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         if key not in _aa.SEGMENT_PREDICATES:
             return _err("Неизвестный сегмент", 400)
         limit = _list_limit(request, 100, 500)
-        rows = await _aa.segment_members(pool, uid, key, limit)
+        # Сужение по боту: экран аудитории одного бота показывал сегменты и
+        # заканчивался на числе, а эта ручка умела считать по боту с самого
+        # начала — просто бот до неё не доезжал. Чужой бот = 404, а не тихий
+        # платформенный срез под видом бота.
+        bot_id = None
+        _raw_bot = request.query.get("bot_id")
+        if _raw_bot:
+            try:
+                bot_id = int(_raw_bot)
+            except (TypeError, ValueError):
+                return _err("Неверный идентификатор бота", 400)
+            if not await _owns_bot(uid, bot_id):
+                return _err("Бот не найден", 404)
+        rows = await _aa.segment_members(pool, uid, key, limit, bot_id)
         # Экран существует, чтобы забрать номера сегмента для рассылки. Без
         # полного числа и список, и кнопка «Скопировать номера» молчали о
         # потолке: в буфер уезжала первая сотня из тысячи с лишним.
-        total = await _aa.segment_member_count(pool, uid, key)
+        total = await _aa.segment_member_count(pool, uid, key, bot_id)
         ids = [int(r["user_id"]) for r in rows if r.get("user_id") is not None]
         names: dict[int, dict] = {}
         if ids:
@@ -12677,9 +12992,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                 "total": int(total or 0),
                 "page": _page_meta(offset, limit, len(rows), total),
             })
-        except Exception:
+        except Exception as exc:
             log.exception("team_members")
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def audit_trail(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -12693,15 +13008,59 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             return _err("Неизвестный исход шага", 400)
         limit = _list_limit(request, 200, 1000)
         offset = _list_offset(request)
+        # Окно журнала: неделя или месяц. Уборка держит строки 30 суток, а
+        # экран брал только неделю — и двухнедельная операция выглядела
+        # стёртой, хотя лежит в базе.
+        from services.operation_evidence import audit_days
+        days = audit_days(request.query.get("days"))
         try:
-            entries, total = await audit_page(pool, uid, limit, offset, q, verdict)
-            return _json_resp({"entries": entries, "page": _page_meta(offset, limit, len(entries), total)})
-        except Exception:
+            entries, total = await audit_page(pool, uid, limit, offset, q, verdict, days)
+            return _json_resp({"entries": entries, "days": days,
+                               "page": _page_meta(offset, limit, len(entries), total)})
+        except Exception as exc:
             log.exception("audit_trail")
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
+
+    async def audit_csv_file(request: web.Request) -> web.Response:
+        """Журнал действий файлом, с тем же отбором, что на экране.
+
+        Журнал без выгрузки — не журнал: разобраться, почему вчера сорвалась
+        рассылка, листая по двести строк в телефоне, нельзя, а приложить это
+        к разбору с напарником — тем более.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        from services.operation_evidence import (
+            AUDIT_EXPORT,
+            VERDICTS,
+            audit_csv,
+            audit_days,
+            audit_page,
+        )
+
+        q = (request.query.get("q") or "").strip()[:120]
+        verdict = request.query.get("verdict", "")
+        if verdict and verdict not in VERDICTS:
+            return _err("Неизвестный исход шага", 400)
+        try:
+            # Потолок свой и назван здесь, а итог приходит рядом: файл,
+            # который молчит об обрезке, выдаёт себя за весь журнал.
+            entries, total = await audit_page(pool, uid, AUDIT_EXPORT, 0, q, verdict,
+                                              audit_days(request.query.get("days")))
+        except Exception:
+            log.exception("audit_csv uid=%s", uid)
+            return _err("Не удалось собрать файл журнала.", 500)
+        if not entries:
+            return _err("По этому отбору записей нет: собирать нечего", 404)
+        return web.Response(
+            body=audit_csv(entries, total), content_type="text/csv", headers={
+                "Content-Disposition": 'attachment; filename="infragram-audit.csv"',
+                "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
 
     app.router.add_get("/api/miniapp/team/members", team_members)
     app.router.add_get("/api/miniapp/audit", audit_trail)
+    app.router.add_get("/api/miniapp/audit.csv", audit_csv_file)
 
     # ── Session Import ───────────────────────────────────────────────────────
 
@@ -12733,7 +13092,7 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             # Раньше сырой текст исключения уходил клиенту и никуда не писался:
             # пользователю — непонятная внутренняя строка, разработчику — ничего.
             log.exception("import_sessions uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     app.router.add_post("/api/miniapp/import_sessions", import_sessions_api)
 
@@ -12805,8 +13164,6 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
         rows, _total = await _segment_resolve(uid, body)
         return rows
 
-    async def _segment_pressure_ok(uid: int, op_name: str) -> tuple[bool, str]:
-        return await _segments.pressure_ok(pool, uid, op_name)
 
 
 
@@ -12864,9 +13221,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             return _json_resp({"batch": int(batch), "variants": variants,
                                "winner": winner_label, "leader": leader_label,
                                "confident": win.get("confident", False)})
-        except Exception:
+        except Exception as exc:
             log.exception("ab_results uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def ab_followup(request: web.Request) -> web.Response:
         """Follow-up по победителю A/B: дослать ПОБЕДИВШИЙ текст получателям
@@ -12959,9 +13316,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                 acc_ids = await _alive_accounts(uid, [int(r["id"]) for r in (arows or [])])
             if not acc_ids:
                 return _err("Нет живых аккаунтов для рассылки", 400)
-            ready, reason = await _segment_pressure_ok(uid, "bulk_dm_adhoc")
-            if not ready:
-                return _err(f"Инфраструктура перегружена: {reason}", 429)
+            # Высокое давление — отложенный запуск, а не отказ 429.
+            from services import infra_orchestrator
+            when, why = await infra_orchestrator.start_time_for_op(pool, uid, "bulk_dm_adhoc")
             from services import operation_bus
             op_ids = []
             fu_batch = int(time.time() * 1000)
@@ -12973,7 +13330,7 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                     pool, uid, "bulk_dm_adhoc",
                     {"account_ids": acc_ids, "usernames": chunk, "text": plan["winner_text"],
                      "delay": 45, "ab_variant": f"followup:{winner_label}", "ab_batch": fu_batch},
-                    total_items=len(chunk),
+                    total_items=len(chunk), scheduled_for=when,
                     label=f"Follow-up победителем ({winner_label}) ч.{i // _SEG_DM_CHUNK + 1}: {len(chunk)}")
                 op_ids.append(oid)
             try:
@@ -12987,12 +13344,13 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                                "confident": win.get("confident", False),
                                "targets": len(targets), "op_ids": op_ids,
                                "loser_variants": plan["loser_variants"],
-                               "accounts": len(acc_ids)})
+                               "accounts": len(acc_ids),
+                               **infra_orchestrator.deferred_fields(when, why)})
         except PermissionError as exc:
             return _err(str(exc) or "Требуется подписка", 403)
-        except Exception:
+        except Exception as exc:
             log.exception("ab_followup uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
 
 
@@ -13117,9 +13475,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                 "ipv6_subnet": ipv6, "cf_ready": cf_ready,
                 "default_mode_for_naked": default_mode,
             })
-        except Exception:
+        except Exception as exc:
             log.exception("transport_get uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def transport_ipv6_save(request: web.Request) -> web.Response:
         """Сохранить/выключить IPv6-подсеть владельца (уникальный IP без прокси).
@@ -13160,9 +13518,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             return _json_resp({"ok": True, "ipv6_subnet": norm, "probe": probe})
         except ValueError as ve:
             return _err(str(ve), 400)
-        except Exception:
+        except Exception as exc:
             log.exception("transport_ipv6_save uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     app.router.add_get("/api/miniapp/transport", transport_get)
     app.router.add_post("/api/miniapp/transport/ipv6", transport_ipv6_save)
@@ -13227,9 +13585,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                 "retention_30d": overview.retention_30d,
                 "avg_session_duration_min": overview.avg_session_duration_min,
             })
-        except Exception:
+        except Exception as exc:
             log.exception("audience_analyze uid=%d bot=%d", uid, bot_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def audience_segment(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -13246,6 +13604,7 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
             return _json_resp({"segments": [
                 {
                     "name": s.name,
+                    "key": s.key,
                     "user_count": s.user_count,
                     "percentage": s.percentage,
                     "avg_engagement": s.avg_engagement,
@@ -13254,9 +13613,9 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                 }
                 for s in segments
             ]})
-        except Exception:
+        except Exception as exc:
             log.exception("audience_segment uid=%d bot=%d", uid, bot_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     app.router.add_get("/api/miniapp/audience/analyze/{bot_id}", audience_analyze)
     app.router.add_get("/api/miniapp/audience/segment/{bot_id}", audience_segment)
@@ -13467,9 +13826,10 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                 from services import miniapp_gzip as _mgz
 
                 def _stamp_and_gzip() -> bytes:
-                    return _mgz.compress(
-                        _ma.stamp_versions(_page_html, versions).encode("utf-8"),
-                        full_html=(_variant == "full"))
+                    data = _ma.stamp_versions(_page_html, versions).encode("utf-8")
+                    if _variant == "full":
+                        return _mgz.full_page(_static_dir, data, stamped=True)
+                    return _mgz.compress(data)
 
                 def _remember_body(body: bytes) -> None:
                     _bodies[etag] = body
@@ -13557,9 +13917,8 @@ def setup_routes(app: web.Application, pool: asyncpg.Pool) -> None:
                 def _minify_and_gzip() -> bytes:
                     with open(full, "rb") as _f:
                         _src = _f.read().decode("utf-8")
-                    return _mgz.compress(
-                        _mm.safe(_fn, _src, os.path.basename(full)).encode("utf-8"),
-                        static_js=full.endswith(".js"),
+                    return _mgz.static_asset(
+                        full, _mm.safe(_fn, _src, os.path.basename(full)).encode("utf-8"),
                     )
                 # В потоке, как и страница: девяносто скриптов экранов при
                 # первом открытии после выкладки — ещё ~0,4 с CPU подряд.

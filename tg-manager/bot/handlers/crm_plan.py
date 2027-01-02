@@ -7,7 +7,8 @@ import logging
 
 import asyncpg
 from aiogram import F, Router
-from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup
+from aiogram.filters import Command
+from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from bot.callbacks import SalesOrderCb
 from bot.utils.op_helpers import safe_answer
@@ -56,6 +57,31 @@ async def crm_reply_nudge_toggle(callback: CallbackQuery, pool: asyncpg.Pool) ->
     try:
         await callback.message.edit_reply_markup(reply_markup=kb)
     except Exception:
+        pass
+
+
+@router.callback_query(F.data.in_({"fleetday:off", "fleetday:on"}))
+async def fleet_daily_toggle(callback: CallbackQuery, pool: asyncpg.Pool) -> None:
+    """«Не присылать сводку» под дневной сводкой флота (services/fleet_daily)."""
+    from services.fleet_daily import set_enabled
+
+    on = callback.data == "fleetday:on"
+    try:
+        await set_enabled(pool, callback.from_user.id, on)
+    except Exception:
+        log.exception("fleet_daily_toggle uid=%s", callback.from_user.id)
+        await safe_answer(callback, "⚠️ Не получилось, попробуйте ещё раз", show_alert=True)
+        return
+    await safe_answer(callback,
+                      "Сводка по флоту снова будет приходить" if on
+                      else "Сводка по флоту больше не придёт")
+    kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
+        text="Не присылать сводку" if on else "Присылать сводку снова",
+        callback_data="fleetday:off" if on else "fleetday:on")]])
+    try:
+        await callback.message.edit_reply_markup(reply_markup=kb)
+    except Exception:
+        # Кнопку не перерисовали — настройка уже сохранена, и это главное.
         pass
 
 
@@ -227,3 +253,135 @@ async def crm_export_all(callback: CallbackQuery, pool: asyncpg.Pool) -> None:
         BufferedInputFile(data, filename="crm-export.zip"),
         caption="Все ваши данные CRM: клиенты, сделки, обещания, желания, заказы, товары. "
                 "Только данные вашего бизнеса.")
+
+
+
+async def _send_offline_qr(message: Message, uid: int, pool: asyncpg.Pool) -> None:
+    from aiogram.types import BufferedInputFile
+
+    from services import crm_offline
+
+    try:
+        bots = await crm_offline.prepare(pool, uid)
+    except Exception:
+        log.exception("crm_offline_qr uid=%s", uid)
+        await message.answer("⚠️ Не получилось подготовить QR, попробуйте ещё раз через минуту.",
+                             reply_markup=_qr_retry_kb())
+        return
+    if not bots:
+        await message.answer(crm_offline.NO_BOT, reply_markup=_qr_retry_kb())
+        return
+    for b in bots:
+        await message.answer_photo(
+            BufferedInputFile(crm_offline.qr_png(b["url"]), filename=f"qr-{b['username']}.png"),
+            caption=crm_offline.caption(b["username"], b["url"]))
+
+
+def _qr_retry_kb() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
+        text="Попробовать ещё раз", callback_data="crmqr:again")]])
+
+
+@router.message(Command("qr"), F.chat.type == "private")
+async def crm_offline_qr(message: Message, pool: asyncpg.Pool) -> None:
+    """/qr — QR для кассы: покупатель в магазине пишет боту сам (services/crm_offline)."""
+    await _send_offline_qr(message, message.from_user.id, pool)
+
+
+@router.callback_query(F.data == "crmqr:again")
+async def crm_offline_qr_again(callback: CallbackQuery, pool: asyncpg.Pool) -> None:
+    await safe_answer(callback)
+    await _send_offline_qr(callback.message, callback.from_user.id, pool)
+
+
+def _site_base() -> str:
+    """Внешний адрес сервера для страницы сайта: PUBLIC_BASE_URL или адрес мини-аппа."""
+    from urllib.parse import urlsplit
+
+    from config import MINI_APP_URL, PUBLIC_BASE_URL
+    if PUBLIC_BASE_URL:
+        return PUBLIC_BASE_URL.rstrip("/")
+    u = urlsplit(MINI_APP_URL or "")
+    return f"{u.scheme}://{u.netloc}" if u.scheme and u.netloc else ""
+
+
+def _site_kb(published: bool, has_data: bool) -> InlineKeyboardMarkup:
+    if not has_data:
+        return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
+            text="Проверить ещё раз", callback_data="crmsite:show")]])
+    return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
+        text="Снять с публикации" if published else "Опубликовать",
+        callback_data="crmsite:off" if published else "crmsite:on")]])
+
+
+async def _site_screen(pool: asyncpg.Pool, uid: int) -> tuple[str, InlineKeyboardMarkup]:
+    from services import crm_site
+
+    d = await crm_site.gather(pool, uid)
+    slug, published = await crm_site.state(pool, uid)
+    base = _site_base()
+    url = crm_site.page_url(base, slug) if slug and base else None
+    return crm_site.preview(d, url, published), _site_kb(published, bool(d))
+
+
+@router.message(Command("site"), F.chat.type == "private")
+async def crm_site_cmd(message: Message, pool: asyncpg.Pool) -> None:
+    """/site — страница-витрина из каталога бота-продавца (services/crm_site)."""
+    try:
+        text, kb = await _site_screen(pool, message.from_user.id)
+    except Exception:
+        log.exception("crm_site_cmd uid=%s", message.from_user.id)
+        await message.answer("⚠️ Не получилось собрать сайт, попробуйте ещё раз через минуту.",
+                             reply_markup=_site_kb(False, False))
+        return
+    await message.answer(text, parse_mode="HTML", reply_markup=kb, disable_web_page_preview=True)
+
+
+@router.callback_query(F.data.in_({"crmsite:on", "crmsite:off", "crmsite:show"}))
+async def crm_site_toggle(callback: CallbackQuery, pool: asyncpg.Pool) -> None:
+    """Опубликовать или снять страницу — только по нажатию владельца."""
+    from services import crm_site
+
+    uid = callback.from_user.id
+    try:
+        if callback.data != "crmsite:show":
+            if callback.data == "crmsite:on" and not _site_base():
+                await safe_answer(callback, "Адрес сервера не настроен, страницу пока не открыть", show_alert=True)
+                return
+            await crm_site.set_published(pool, uid, callback.data == "crmsite:on")
+        text, kb = await _site_screen(pool, uid)
+    except Exception:
+        log.exception("crm_site_toggle uid=%s", uid)
+        await safe_answer(callback, "⚠️ Не получилось, попробуйте ещё раз", show_alert=True)
+        return
+    await safe_answer(callback, {"crmsite:on": "Страница опубликована", "crmsite:off": "Страница снята"}
+                      .get(callback.data, ""))
+    try:
+        await callback.message.edit_text(text, parse_mode="HTML", reply_markup=kb, disable_web_page_preview=True)
+    except Exception:
+        pass
+
+
+@router.callback_query(F.data.in_({"crmplan:mentoroff", "crmplan:mentoron"}))
+async def crm_mentor_toggle(callback: CallbackQuery, pool: asyncpg.Pool) -> None:
+    """«Без советов ИИ» под недельной сводкой (services/crm_mentor)."""
+    from services import crm_mentor
+    from services.crm_weekly import _markup
+
+    on = callback.data == "crmplan:mentoron"
+    try:
+        await crm_mentor.set_enabled(pool, callback.from_user.id, on)
+    except Exception:
+        log.exception("crm_mentor_toggle uid=%s", callback.from_user.id)
+        await safe_answer(callback, "⚠️ Не получилось, попробуйте ещё раз", show_alert=True)
+        return
+    await safe_answer(callback, "Советы ИИ снова будут в сводке" if on else "Советов ИИ больше не будет")
+    rows = _markup(True).inline_keyboard
+    if not on:
+        rows = [[InlineKeyboardButton(text="Советы ИИ снова", callback_data="crmplan:mentoron")]
+                if row and row[0].callback_data == "crmplan:mentoroff" else row for row in rows]
+    kb = InlineKeyboardMarkup(inline_keyboard=rows)
+    try:
+        await callback.message.edit_reply_markup(reply_markup=kb)
+    except Exception:
+        pass

@@ -189,7 +189,8 @@ async def check_once(pool, bot, *, fetch=None, recipients=None) -> list[dict]:
         text = alert_text(rel)
         for uid in recipients:
             try:
-                await bot.send_message(int(uid), text)
+                from services import notify_topics
+                await notify_topics.send(pool, bot, int(uid), "deploy", text, parse_mode=None)
                 delivered = True
             except Exception:
                 log.warning("telegram_updates_watch: не доставлено uid=%s", uid, exc_info=True)

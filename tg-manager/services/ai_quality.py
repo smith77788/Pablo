@@ -20,7 +20,7 @@ log = logging.getLogger(__name__)
 
 _MAX_TEXT = 4000
 _PAGE_MAX = 100
-GUARDS = ("price", "discount", "injection")
+GUARDS = ("price", "discount", "injection", "leak")
 
 
 def _pool(pool):

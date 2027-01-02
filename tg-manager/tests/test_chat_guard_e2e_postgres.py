@@ -140,3 +140,58 @@ def test_cleanup_snapshot_is_chat_scoped_and_ignores_stale_warnings(pool):
                     {"user_id": 11, "warns": 3},
                 ]
     _run(check())
+
+
+def _drop(pool, *chats):
+    for chat in chats:
+        _run(pool.execute("DELETE FROM guard_chats WHERE chat_id=$1", chat))
+
+
+def test_owner_is_filled_once_and_never_taken(pool):
+    """Самолечение и анонимный админ заводят чат без владельца; первый же
+    известный человек, выдавший админку, становится владельцем, а следующий
+    чужой — нет."""
+    from services import chat_guard as cg
+    _drop(pool, CHAT)
+    _run(cg.register_chat(pool, 0, CHAT, title="T"))
+    assert _run(cg.get_chat(pool, CHAT))["owner_id"] == 0
+    _run(cg.register_chat(pool, OWNER, CHAT))
+    assert _run(cg.get_chat(pool, CHAT))["owner_id"] == OWNER
+    _run(cg.register_chat(pool, OWNER + 1, CHAT))
+    assert _run(cg.get_chat(pool, CHAT))["owner_id"] == OWNER
+    _drop(pool, CHAT)
+    # Строка, записанная раньше на @GroupAnonymousBot, тоже получает владельца.
+    _run(cg.register_chat(pool, cg.ANON_ADMIN_ID, CHAT))
+    _run(cg.register_chat(pool, OWNER, CHAT))
+    assert _run(cg.get_chat(pool, CHAT))["owner_id"] == OWNER
+    _drop(pool, CHAT)
+
+
+def test_supergroup_migration_keeps_settings_and_owner(pool):
+    from services import chat_guard as cg
+    old, new = -4001234567, -1004001234567
+    _drop(pool, old, new)
+    _run(cg.register_chat(pool, OWNER, old, title="Группа"))
+    _run(cg.set_setting(pool, old, "captcha", True))
+    # Самолечение уже завело новую строку без владельца — её дополняем.
+    _run(cg.register_chat(pool, 0, new))
+    assert _run(cg.migrate_chat(pool, old, new)) is True
+    moved = _run(cg.get_chat(pool, new))
+    assert moved["owner_id"] == OWNER and moved["settings"]["captcha"] is True
+    assert moved["is_active"] is True and moved["title"]
+    assert _run(cg.get_chat(pool, old)) is None       # мёртвой строки в списке нет
+    assert _run(cg.migrate_chat(pool, -4009999999, -1004009999999)) is False
+    _drop(pool, old, new)
+
+
+def test_preset_writes_several_keys_at_once(pool):
+    from services import chat_guard as cg
+    from services import guard_welcome as gw
+    _drop(pool, CHAT)
+    _run(cg.register_chat(pool, OWNER, CHAT))
+    _run(cg.set_setting(pool, CHAT, "stopwords", ["казино"]))
+    s = _run(gw.apply_preset(pool, CHAT, "strict"))
+    stored = _run(cg.get_chat(pool, CHAT))["settings"]
+    assert stored == s and gw.preset_of(stored) == "strict"
+    assert stored["stopwords"] == ["казино"]
+    _drop(pool, CHAT)

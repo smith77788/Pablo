@@ -176,8 +176,11 @@ async def _check_search_visibility(pool: asyncpg.Pool, bot: Bot) -> None:
             # этого владельца делят один слот раз в минуту, и предупреждения по
             # остальным ботам молча выбрасываются. Свой кулдаун у события уже
             # есть (_is_on_cooldown выше) — он и решает, говорить ли.
+            # Только лента: падение позиции бота владелец видит и в
+            # «Позициях» (search_observer/ranking_checker шлют то же самое).
             await notify_if_enabled(pool, bot, owner_id, "restriction", message,
-                                    dedup_key=f"{event_type}:bot:{bot_id}")
+                                    dedup_key=f"{event_type}:bot:{bot_id}",
+                                    miniapp_feed_only=True)
             await _mark_alerted(pool, owner_id, event_type, bot_id)
         except Exception as exc:
             log.warning(
@@ -224,8 +227,11 @@ async def _check_account_restrictions(pool: asyncpg.Pool, bot: Bot) -> None:
             # Аккаунты с высоким риском лимитов приходят ПАЧКОЙ: цикл идёт по
             # всем аккаунтам владельца. Без ключа владелец узнавал ровно про
             # один из них, а про остальные — никогда.
+            # Только лента: частые FloodWait — не спамблок, нагрузку
+            # система снижает сама (flood_engine, trust_engine).
             await notify_if_enabled(pool, bot, owner_id, "restriction", message,
-                                    dedup_key=f"{event_type}:acc:{account_id}")
+                                    dedup_key=f"{event_type}:acc:{account_id}",
+                                    miniapp_feed_only=True)
             await _mark_alerted(pool, owner_id, event_type, account_id)
         except Exception as exc:
             log.warning(

@@ -229,7 +229,7 @@ async def test_campaign_real_sql_journal_progress_and_repeat(pool, monkeypatch):
         (id INT PRIMARY KEY,owner_id BIGINT NOT NULL,status TEXT,done_items INT DEFAULT 0);
         INSERT INTO operation_queue(id,owner_id,status) VALUES (77,42,'running');
         CREATE TABLE operation_log(id SERIAL PRIMARY KEY,op_id INT NOT NULL REFERENCES operation_queue(id),
-        step_num INT NOT NULL,target TEXT,status TEXT,message TEXT,created_at TIMESTAMPTZ DEFAULT now());""")
+        step_num INT NOT NULL,target TEXT,status TEXT,message TEXT,outcome TEXT,created_at TIMESTAMPTZ DEFAULT now());""")
     sends = []
 
     async def graph(method, path, token, **kwargs):

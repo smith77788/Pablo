@@ -55,7 +55,9 @@ _COUNTERS: tuple[tuple[str, str], ...] = (
     ("links", """SELECT COUNT(*) AS total, COALESCE(SUM(clicks),0) AS clicks
                    FROM short_links WHERE owner_id=$1 AND NOT disabled"""),
     ("cloud", """SELECT COUNT(*) AS files, COALESCE(SUM(size_bytes),0) AS bytes
-                   FROM tg_cloud_files WHERE owner_id=$1 AND status='ready'"""),
+                   FROM tg_cloud_files
+                  WHERE owner_id=$1 AND status IN ('stored','degraded')
+                    AND trashed_at IS NULL"""),
     ("workflows", """SELECT COUNT(*) AS total,
                             COUNT(*) FILTER (WHERE is_active) AS active
                        FROM workflow_definitions WHERE owner_id=$1"""),
@@ -64,6 +66,40 @@ _COUNTERS: tuple[tuple[str, str], ...] = (
                       FROM network_instances WHERE owner_id=$1"""),
     ("growth", """SELECT COUNT(*) AS active FROM growth_goals
                    WHERE owner_id=$1 AND status='active'"""),
+    # Обещания: сколько просрочено и сколько всего ждёт. Просроченное важнее
+    # общего счёта: «12 обещаний» не говорит, горит ли что-нибудь сейчас.
+    # Условие «нарушено» — то же, что у реестра и у карточки «Итогов».
+    ("promises", """SELECT COUNT(*) FILTER (
+                               WHERE status='open' AND due_at IS NOT NULL AND due_at < NOW()
+                           ) AS broken,
+                           COUNT(*) FILTER (WHERE status IN ('open','check')) AS waiting
+                      FROM crm_promises WHERE owner_id=$1"""),
+    # Здоровье флота: потерянные, в спамблоке и на паузе. Условия ДОСЛОВНО те
+    # же, что у экрана «Здоровье» (health_overview): плитка, говорящая одно, а
+    # экран другое, хуже плитки, которая молчит. «Потеряно» — бан, деактивация
+    # и протухшая сессия: из всех трёх аккаунт в работу сам не вернётся.
+    ("health", """SELECT COUNT(*) AS total,
+                          COUNT(*) FILTER (WHERE COALESCE(acc_status,'ok')
+                                           IN ('banned','deactivated','session_expired')) AS dead,
+                          COUNT(*) FILTER (WHERE COALESCE(acc_status,'ok') = 'spamblock') AS spamblock,
+                          COUNT(*) FILTER (WHERE cooldown_until IS NOT NULL
+                                             AND cooldown_until > now()) AS cooling
+                     FROM tg_accounts WHERE owner_id=$1"""),
+    # Прогрев: сколько аккаунтов греются прямо сейчас. Запрос ДОСЛОВНО как у
+    # экрана «Здоровье» (warmup_active): план прогрева переживает свой аккаунт,
+    # и без связки с живым аккаунтом выходило «на прогреве 49» при 34 аккаунтах.
+    ("warmup", """SELECT COUNT(*) AS active FROM account_warmup_plans wp
+                          JOIN tg_accounts ta ON ta.id = wp.account_id
+                                             AND ta.owner_id = wp.owner_id
+                          WHERE wp.owner_id=$1 AND wp.status='active'"""),
+    # Восстановление: в работе, застрявшие и вернувшиеся. Фазы — те же, что
+    # складывает account_rehab.rehab_overview для экрана; «застряли» важнее
+    # «вернулись», потому что застрявшими владельцу ещё предстоит заняться.
+    ("rehab", """SELECT COUNT(*) FILTER (WHERE phase IN ('appeal','warming','recheck'))
+                            AS in_progress,
+                         COUNT(*) FILTER (WHERE phase='stuck') AS stuck,
+                         COUNT(*) FILTER (WHERE phase='freed') AS freed
+                    FROM account_rehab_state WHERE owner_id=$1"""),
 )
 
 

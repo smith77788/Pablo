@@ -18,11 +18,11 @@ Telegram смотрит на темп, и двадцать первое всту
 from __future__ import annotations
 
 import ast
-import inspect
 
 import pytest
-
 from services import op_worker
+
+from tests.worker_source import worker_source
 
 _SITES = (
     ("_exec_bulk_join_inner", "join", "joins_today"),
@@ -31,7 +31,7 @@ _SITES = (
 
 
 def _fn_node(name: str):
-    src = inspect.getsource(op_worker)
+    src = worker_source()  # ядро и драйверы (R7)
     tree = ast.parse(src)
     return src, next(n for n in ast.walk(tree)
                      if isinstance(n, (ast.AsyncFunctionDef, ast.FunctionDef))

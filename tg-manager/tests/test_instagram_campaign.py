@@ -23,7 +23,8 @@ class Pool:
 
     async def execute(self, sql, *args):
         if "INSERT INTO operation_log" in sql:
-            _, _, target, status, message = args
+            # Последним идёт код итога (R3).
+            _, _, target, status, message, _outcome = args
             if not any(row["target"] == target for row in self.logs):
                 self.logs.append({"target": target, "status": status, "message": message})
         elif "SET done_items" in sql:

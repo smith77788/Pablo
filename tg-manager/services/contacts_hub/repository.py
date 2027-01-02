@@ -49,6 +49,24 @@ HAS_USERNAME_SQL = "username IS NOT NULL AND username <> ''"
 CRM_OPEN_SLICE = '__open__'
 
 
+# Клиент CRM. У бота ник всегда кончается на «bot», у группы и канала id
+# отрицательный — такие строки клиентами не считаются, даже если попали в
+# справочник из адресной книги аккаунта. Остальные — если есть след разговора
+# с бизнесом или строка воронки. Подзапросы IN — хэш на владельца, а не
+# перебор на каждую строку справочника. $1 — владелец.
+CRM_PEOPLE_SQL = (
+    "(telegram_user_id IS NULL OR telegram_user_id > 0) "
+    "AND COALESCE(username, '') NOT ILIKE '%bot' "
+    "AND (id IN (SELECT cc.contact_id FROM contact_crm cc WHERE cc.owner_id = $1) "
+    "OR custom_fields ? 'crm_client' OR custom_fields ? 'legacy_crm_id' "
+    "OR telegram_user_id IN (SELECT v.chat_id FROM vault_messages v "
+    "WHERE v.owner_id = $1 AND v.direction = 'in') "
+    "OR telegram_user_id IN (SELECT d.customer_chat_id FROM bot_sales_dialogs d "
+    "WHERE d.owner_id = $1) "
+    "OR telegram_user_id IN (SELECT s.user_id FROM relay_sessions s "
+    "JOIN managed_bots b ON b.bot_id = s.bot_id WHERE b.added_by = $1))")
+
+
 def _segment_where(owner_id, f: dict, *, crm_open_only=False):
     """Единый конструктор WHERE для среза контактов — общий для списка
     (get_contacts) и резолвера сегмента (resolve_segment/count_segment), чтобы
@@ -171,6 +189,11 @@ def _segment_where(owner_id, f: dict, *, crm_open_only=False):
         from services.crm_promises import WISH_SQL
         conds.append('EXISTS (SELECT 1 FROM crm_wishes w WHERE w.contact_id = unified_contacts.id '
                      'AND w.owner_id = unified_contacts.owner_id AND ' + WISH_SQL + ')')
+    # «Клиенты» CRM — люди, которые пришли к бизнесу, а не весь справочник:
+    # в воронке, заведены во вкладке «Клиенты» или сами писали (бизнес-чат,
+    # бот-продавец, ретранслятор). Боты и чаты клиентами не бывают.
+    if f.get('crm_people'):
+        conds.append(CRM_PEOPLE_SQL)
     if f.get('crm_due'):
         conds.append('EXISTS (SELECT 1 FROM contact_crm cc WHERE cc.contact_id = unified_contacts.id '
                      'AND cc.next_reminder_at < NOW())')
@@ -191,7 +214,7 @@ async def get_contacts(pool, owner_id, search=None, tag=None, group_id=None,
                        account_id=None, excluded_only=False,
                        with_phone_only=False, with_username_only=False,
                        in_crm=False, crm_due=False, crm_cold=False, crm_promises=False, crm_wishes=False, sort_by='first_name', limit=100, offset=0,
-                       with_crm=False, *, crm_open_only=False) -> dict:
+                       with_crm=False, *, crm_open_only=False, crm_people=False) -> dict:
     # Просмотр списка показывает ВСЕ контакты (в т.ч. личные — их надо видеть и
     # уметь снять пометку); excluded_only — режим управления только личными.
     filters = {'search': search, 'tag': tag, 'group_id': group_id,
@@ -203,6 +226,7 @@ async def get_contacts(pool, owner_id, search=None, tag=None, group_id=None,
                'with_username_only': with_username_only,
                'in_crm': in_crm, 'crm_due': crm_due, 'crm_cold': crm_cold,
                'crm_promises': crm_promises, 'crm_wishes': crm_wishes,
+               'crm_people': crm_people,
                'include_excluded': not excluded_only,
                # Просмотр списка показывает ВСЕ контакты, в т.ч. давно
                # неактивных — их надо видеть. Фильтр активности нужен только
@@ -608,6 +632,10 @@ async def get_contact_stats(pool, owner_id) -> dict:
     # Сводка хаба грузилась 3,5–5,7 секунды (логи прода, 16.12.2026): каждый
     # счётчик читал всю базу владельца заново. Условия «с телефоном»/«с ником»
     # те же HAS_*_SQL, что у среза: плитка открывает ровно то, что посчитала.
+    # Личные («вне работы») считаются ЗДЕСЬ ЖЕ: пометить контакт личным экран
+    # умел, а СРЕЗ личных существовал только в репозитории (excluded_only) —
+    # найти помеченных среди тысяч контактов и снять пометку было нечем. Тот же
+    # класс, что «📱 Телефон» и «С ником»: число есть, открыть некуда.
     row = await pool.fetchrow(
         'SELECT COUNT(*) AS total, '
         'COUNT(*) FILTER (WHERE is_premium=TRUE) AS premium, '
@@ -615,6 +643,7 @@ async def get_contact_stats(pool, owner_id) -> dict:
         f'COUNT(*) FILTER (WHERE {HAS_PHONE_SQL}) AS with_phone, '
         'COUNT(*) FILTER (WHERE is_favorite=TRUE) AS favorites, '
         'COUNT(*) FILTER (WHERE is_mutual=TRUE) AS mutual, '
+        'COUNT(*) FILTER (WHERE excluded=TRUE) AS excluded, '
         "COUNT(*) FILTER (WHERE notes != '' AND notes IS NOT NULL) AS notes, "
         'MAX(last_synced_at) AS last_sync '
         'FROM unified_contacts WHERE owner_id=$1', owner_id)
@@ -628,7 +657,8 @@ async def get_contact_stats(pool, owner_id) -> dict:
         'total': r.get('total') or 0, 'premium': r.get('premium') or 0,
         'with_username': r.get('with_username') or 0,
         'with_phone': with_phone, 'favorites': r.get('favorites') or 0,
-        'mutual': mutual, 'notes': r.get('notes') or 0,
+        'mutual': mutual, 'excluded': r.get('excluded') or 0,
+        'notes': r.get('notes') or 0,
         'tags': tag_count, 'groups': group_count, 'last_sync': r.get('last_sync'),
         'by_account': [{'account_id': a['account_id'], 'count': a['cnt']} for a in accounts],
     }

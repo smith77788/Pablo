@@ -24,6 +24,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.worker_source import worker_source
+
 ROOT = Path(__file__).resolve().parents[1]
 DM = ROOT / "services" / "dm_engine.py"
 PROFILE = ROOT / "services" / "profile_setter_engine.py"
@@ -138,7 +140,7 @@ def test_no_new_naive_spintax_implementations():
 
 
 def test_worker_uses_shared_facade():
-    src = (ROOT / "services" / "op_worker.py").read_text(encoding="utf-8")
+    src = worker_source()
     assert "from services.dm_engine import expand_spintax" in src, (
         "массовые операции обязаны идти через общий фасад"
     )

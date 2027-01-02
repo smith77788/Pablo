@@ -29,8 +29,9 @@ import datetime as dt
 import pathlib
 
 import pytest
-
 from services import op_worker
+
+from tests.worker_source import worker_paths
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 
@@ -88,7 +89,8 @@ def test_stale_clock_closes_the_operation_instantly(monkeypatch):
 
 # ── Храповик: ни один путь «новой попытки» не забывает снять часы ────────────
 
-_FILES = ("services/op_worker.py", "services/recovery_engine.py",
+# R7: ядро исполнителя и его драйверы (services/op_drivers/*) читаются вместе.
+_FILES = (*worker_paths(), "services/recovery_engine.py",
           "services/mini_app_api.py")
 
 # Два пути, которым часы снимать НЕЛЬЗЯ:

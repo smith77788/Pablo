@@ -24,8 +24,18 @@ def _bot():
 
 
 def _stars_per_usd() -> int:
+    """Курс звёзд для НОВЫХ счетов; 0 — звёздами не платят (services/stars_payments)."""
+    from services import stars_payments
+    if not stars_payments.enabled():
+        return 0
     from bot.handlers.subscription import _stars_per_usd as rate
     return rate()
+
+
+def _usdt_on() -> bool:
+    """Можно ли платить в USDT: кошелёк платформы задан и это адрес TRON."""
+    from services import usdt_checkout
+    return bool(usdt_checkout.platform_wallet())
 
 
 async def _invoice_link(res: dict) -> str:
@@ -61,8 +71,9 @@ async def _refund_stars(order: dict) -> None:
 def setup_routes(app: web.Application, pool) -> None:
     from services import mp_shop as S
     from services import provider_marketplace as _mp
+    from services import owner_reason as _owner_reason
     from services.mini_app_api import (
-        _INTERNAL_ERROR, _err, _get_uid, _is_admin, _json_resp, _list_limit,
+        _err, _get_uid, _is_admin, _json_resp, _list_limit,
         _list_offset, _page_meta, deny_admin, int_field, log,
     )
 
@@ -117,6 +128,7 @@ def setup_routes(app: web.Application, pool) -> None:
             page["buy"] = {
                 "sales_on": S.sales_enabled(),
                 "stars_on": per_usd > 0,
+                "usdt_on": _usdt_on(),
                 "unit_total_cents": split["final_cents"],
                 "unit_stars": S.stars_for(split["final_cents"], per_usd),
                 "test_allowed": _is_admin(uid),
@@ -126,12 +138,13 @@ def setup_routes(app: web.Application, pool) -> None:
             prov = await _mp.get_provider(pool, page["service"]["provider_id"])
             page["buy"]["own"] = bool(prov and int(prov["owner_id"]) == int(uid))
             return _json_resp(page)
-        except Exception:
+        except Exception as exc:
             log.exception("mp_shop service_page uid=%s sid=%s", uid, sid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def checkout(request):
-        """Оформить корзину: один счёт в звёздах, баланс магазина или тест (админ)."""
+        """Оформить корзину: перевод USDT (по умолчанию), баланс магазина, тест (админ)
+        или счёт в звёздах, если они включены (services/stars_payments)."""
         uid = _get_uid(request)
         if not uid:
             return _err("Unauthorized", 401)
@@ -143,15 +156,18 @@ def setup_routes(app: web.Application, pool) -> None:
                       "note": str(i.get("note") or ""),
                       "params": i.get("params") if isinstance(i.get("params"), dict) else {}}
                      for i in raw if isinstance(i, dict)]
-            res = await S.checkout(pool, uid, items, method=str(d.get("method") or "stars"),
+            res = await S.checkout(pool, uid, items, method=str(d.get("method") or "usdt"),
                                    is_admin=_is_admin(uid), stars_per_usd=_stars_per_usd())
         except Exception as e:
             known = _known(e)
             if known is not None:
                 return known
             log.exception("mp_shop checkout uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(e)
         out = {"ok": True, **res}
+        if res["orders"][0]["pay_method"] == "usdt":
+            # Ждёт перевода: выдаёт автопроверка, кнопки и сумма — в ответе (res["usdt"]).
+            return _json_resp(out)
         if res["orders"][0]["pay_method"] == "stars":
             try:
                 out["invoice_url"] = await _invoice_link(res)
@@ -197,11 +213,12 @@ def setup_routes(app: web.Application, pool) -> None:
                 out.append(svc)
             return _json_resp({"items": out, "sales_on": S.sales_enabled(),
                                "stars_on": per_usd > 0, "stars_per_usd": per_usd,
+                               "usdt_on": _usdt_on(),
                                "credit_cents": await S.credit(pool, uid),
                                "test_allowed": _is_admin(uid)})
-        except Exception:
+        except Exception as exc:
             log.exception("mp_shop cart_view uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def home(request):
         uid = _get_uid(request)
@@ -209,9 +226,9 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Unauthorized", 401)
         try:
             return _json_resp({**await S.home(pool), "me": await S.counters(pool, uid)})
-        except Exception:
+        except Exception as exc:
             log.exception("mp_shop home uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def me(request):
         uid = _get_uid(request)
@@ -219,9 +236,9 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Unauthorized", 401)
         try:
             return _json_resp(await S.counters(pool, uid))
-        except Exception:
+        except Exception as exc:
             log.exception("mp_shop me uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def favorites_list(request):
         uid = _get_uid(request)
@@ -234,9 +251,9 @@ def setup_routes(app: web.Application, pool) -> None:
             total = await S.count_favorites(pool, uid)
             return _json_resp({"items": items,
                                "page": _page_meta(offset, limit, len(items), total)})
-        except Exception:
+        except Exception as exc:
             log.exception("mp_shop favorites uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def favorite_toggle(request):
         uid = _get_uid(request)
@@ -249,9 +266,9 @@ def setup_routes(app: web.Application, pool) -> None:
             return _json_resp({"ok": True, "favorite": await S.toggle_favorite(pool, uid, sid)})
         except LookupError as e:
             return _err(str(e), 404)
-        except Exception:
+        except Exception as exc:
             log.exception("mp_shop favorite uid=%s sid=%s", uid, sid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def provider_public(request):
         uid = _get_uid(request)
@@ -262,9 +279,9 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Неверный идентификатор", 400)
         try:
             page = await S.provider_page(pool, pid)
-        except Exception:
+        except Exception as exc:
             log.exception("mp_shop provider_public uid=%s pid=%s", uid, pid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         if not page:
             return _err("Магазин не найден", 404)
         return _json_resp(page)
@@ -296,11 +313,25 @@ def setup_routes(app: web.Application, pool) -> None:
                 flt["status"] = q.get("status")
             items = await S.list_orders(pool, limit=limit, offset=offset, **flt)
             total = await S.count_orders(pool, **flt)
-            return _json_resp({"items": items,
+            # Срезы по состоянию — числами по ВСЕМ заказам отбора, а не по
+            # странице. Без них на вкладке «Заказы» был один плоский список:
+            # «спор» и «ждёт оплаты» приходилось искать прокруткой, хотя сам
+            # срез ручка умеет давно (им пользуется админский экран).
+            counts = {}
+            try:
+                base = {k: v for k, v in flt.items() if k != "status"}
+                if base:
+                    counts = await S.count_orders_by_status(pool, **base)
+            except Exception:
+                log.debug("mp_shop orders_list: срезы недоступны uid=%s", uid,
+                          exc_info=True)
+            return _json_resp({"items": items, "counts": counts,
+                               "status": flt.get("status") or "",
+                               "status_ru": S.STATUS_RU,
                                "page": _page_meta(offset, limit, len(items), total)})
-        except Exception:
+        except Exception as exc:
             log.exception("mp_shop orders_list uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def order_detail(request):
         uid = _get_uid(request)
@@ -311,9 +342,9 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Неверный идентификатор", 400)
         try:
             o = await S.get_order(pool, oid, uid, is_admin=_is_admin(uid))
-        except Exception:
+        except Exception as exc:
             log.exception("mp_shop order_detail uid=%s oid=%s", uid, oid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         if not o:
             return _err("Заказ не найден", 404)
         return _json_resp({"order": o})
@@ -343,7 +374,7 @@ def setup_routes(app: web.Application, pool) -> None:
             if known is not None:
                 return known
             log.exception("mp_shop order_action uid=%s oid=%s action=%s", uid, oid, action)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(e)
         owner = await pool.fetchval("SELECT owner_id FROM mp_providers WHERE id=$1",
                                     new["provider_id"])
         head = f"Заказ №{oid} «{html.escape(new.get('title') or '')}»: "
@@ -380,7 +411,7 @@ def setup_routes(app: web.Application, pool) -> None:
             if known is not None:
                 return known
             log.exception("mp_shop order_message uid=%s oid=%s", uid, oid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(e)
         to = m["provider_owner"] if m["role"] == "buyer" else m["buyer_id"]
         if int(to) != int(uid):
             await _tell(oid, to, f"💬 Заказ №{oid}: новое сообщение.\n"
@@ -404,7 +435,7 @@ def setup_routes(app: web.Application, pool) -> None:
             if known is not None:
                 return known
             log.exception("mp_shop order_review uid=%s oid=%s", uid, oid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(e)
         return _json_resp({"ok": True, "review": r})
 
     # ── Поставщик ───────────────────────────────────────────────────────────
@@ -424,7 +455,7 @@ def setup_routes(app: web.Application, pool) -> None:
             if known is not None:
                 return known
             log.exception("mp_shop stock_add uid=%s sid=%s", uid, sid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(e)
         return _json_resp({"ok": True, **res, "counts": await S.stock_counts(pool, sid)})
 
     async def stock_clear(request):
@@ -437,9 +468,9 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Не найдено", 404)
         try:
             res = await S.clear_free_stock(pool, sid, p["id"], actor_id=uid)
-        except Exception:
+        except Exception as exc:
             log.exception("mp_shop stock_clear uid=%s sid=%s", uid, sid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         return _json_resp({"ok": True, **res, "counts": await S.stock_counts(pool, sid)})
 
     async def stock_view(request):
@@ -465,9 +496,9 @@ def setup_routes(app: web.Application, pool) -> None:
         try:
             svc = await S.set_delivery_mode(pool, sid, p["id"], str(d.get("mode") or ""),
                                             actor_id=uid)
-        except Exception:
+        except Exception as exc:
             log.exception("mp_shop delivery_mode uid=%s sid=%s", uid, sid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         if svc:
             svc["params_schema"] = S.norm_fields(S.as_json(svc.get("params_schema")))
         return _json_resp({"ok": True, "service": svc,
@@ -486,9 +517,9 @@ def setup_routes(app: web.Application, pool) -> None:
                                "payouts": await S.list_payouts(pool, provider_id=pid, limit=10),
                                "stats": await S.provider_stats(pool, pid),
                                "commission_bps": await S.commission_bps(pool)})
-        except Exception:
+        except Exception as exc:
             log.exception("mp_shop provider_shop uid=%s pid=%s", uid, pid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def payout_request(request):
         uid = _get_uid(request)
@@ -507,7 +538,7 @@ def setup_routes(app: web.Application, pool) -> None:
             if known is not None:
                 return known
             log.exception("mp_shop payout_request uid=%s pid=%s", uid, pid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(e)
         from bot.utils.subscription import platform_alert_recipients
         for admin in await platform_alert_recipients(pool):
             await _tell(0, admin, f"💸 Заявка на выплату №{row['id']}: "
@@ -530,9 +561,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 "disputes": await S.count_orders(pool, status="disputed"),
                 "payouts": await S.list_payouts(pool, status="pending", limit=50),
             })
-        except Exception:
+        except Exception as exc:
             log.exception("mp_shop admin_shop uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def admin_shop_set(request):
         uid = _get_uid(request)
@@ -556,9 +587,9 @@ def setup_routes(app: web.Application, pool) -> None:
                                   else int_field(d.get("hold_hours"), "Окно спора, часов")))
         except ValueError as e:
             return _err(str(e) or "Неверное значение", 400)
-        except Exception:
+        except Exception as exc:
             log.exception("mp_shop admin_shop_set uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         return _json_resp({"ok": True, "switches": platform_switches.view(shop=True),
                            "settings": await S.settings_view(pool)})
 
@@ -575,9 +606,9 @@ def setup_routes(app: web.Application, pool) -> None:
                                             note=str(d.get("note") or ""))
         except ValueError as e:
             return _err(str(e), 400)
-        except Exception:
+        except Exception as exc:
             log.exception("mp_shop admin_payout uid=%s xid=%s", uid, xid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         if not row:
             return _err("Заявка не найдена или уже обработана", 404)
         owner = await pool.fetchval("SELECT owner_id FROM mp_providers WHERE id=$1",

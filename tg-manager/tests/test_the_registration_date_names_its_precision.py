@@ -145,8 +145,13 @@ def test_the_decimal_score_is_not_a_string():
 
 
 def test_the_history_is_still_scoped_and_paged():
-    """`reg_check_cache` — таблица на всю платформу, ключ в ней без владельца."""
-    assert "WHERE checked_by=$1" in HISTORY, (
+    """`reg_check_cache` — таблица на всю платформу, ключ в ней без владельца.
+
+    Поэтому история читается по личному журналу `reg_check_views` (schema_v428),
+    а не по колонке `checked_by` кэша: её перезаписывает последний проверявший,
+    и объект, проверенный кем-то после владельца, пропадал из его истории.
+    """
+    assert "v.owner_id=$1" in HISTORY, (
         "история читается без владельца — экран покажет чужие проверки")
     assert "LIMIT $2 OFFSET $3" in HISTORY, "история не листается"
     assert "moreBtn(checks.length, rcTotal" in HTML, "кнопки страниц нет"

@@ -14,10 +14,10 @@ content_memory.record_published:
 """
 from __future__ import annotations
 
-import inspect
 import re
 
-from services import op_worker
+
+from tests.worker_source import worker_source
 
 _MARKER = "content_memory.record_published("
 
@@ -28,7 +28,7 @@ def _record_published_calls() -> list[str]:
     Простой regex `(.*?)\\)` рвётся на вложенных скобках (`str(dialog["id"])`),
     поэтому читаем до закрывающей скобки с учётом вложенности.
     """
-    src = inspect.getsource(op_worker)
+    src = worker_source()  # ядро и драйверы (R7)
     out: list[str] = []
     idx = 0
     while True:

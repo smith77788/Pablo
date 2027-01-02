@@ -14,6 +14,10 @@
 
 let AL_ROWS = [], AL_PAGE = null, AL_OFFSET = 0, AL_LOADING = false,
     AL_VERDICT = '', AL_QUERY = '', AL_MEMBERS = null, AL_MEMBERS_TOTAL = null;
+// Окно журнала. Уборка держит строки завершённых операций 30 суток, а экран
+// брал только неделю: двухнедельная операция в базе ЕСТЬ, а на экране её нет,
+// и владелец думает, что журнал стёрся.
+let AL_DAYS = 7;
 const AL_LIMIT = 50;
 
 const AL_VERDICTS = [
@@ -46,9 +50,10 @@ async function loadActionLog(more=false) {
   if(!more) {
     _alClearRows();
     _alFilters();
+    txt('alDaysSeg', _alDaysSeg());
   }
   try {
-    const p=new URLSearchParams({q:AL_QUERY,verdict:AL_VERDICT});
+    const p=new URLSearchParams({q:AL_QUERY,verdict:AL_VERDICT,days:AL_DAYS});
     p.set('limit', AL_LIMIT); p.set('offset', offset);
     const d=await api('/api/miniapp/audit?'+p,{editorScope:session,editorActive:visible});
     if(!current()) { sessionChanged(); return; }
@@ -159,8 +164,39 @@ function alSearch(q) {
 }
 function alResetFilters() {
   AL_VERDICT=AL_QUERY=document.getElementById('alSearch').value='';
+  loadActionLog();   // окно не трогаем: это не отбор, а глубина журнала
+}
+// Журнал без выгрузки — не журнал: разобраться, почему вчера сорвалась
+// рассылка, листая по двести строк в телефоне, нельзя, а приложить это к
+// разбору с напарником — тем более. Отбор в файле ТОТ ЖЕ, что на экране, и
+// стоит всегда на одном месте запроса, даже пустой.
+function alCsv() {
+  return openTicketLink('/api/miniapp/audit.csv?q=' + encodeURIComponent(AL_QUERY)
+    + '&verdict=' + encodeURIComponent(AL_VERDICT)
+    + '&days=' + encodeURIComponent(AL_DAYS),
+  '✅ Файл журнала открывается…');
+}
+
+// Окно журнала переключает СЕРВЕР: месяц — это другие строки, а не другой
+// отбор показанных. Дольше месяца показывать нечего: уборка держит журнал
+// завершённых операций 30 суток, и обещать больше значило бы врать.
+function alDays(d) {
+  const want = (Number(d) === 30) ? 30 : 7;
+  if (want === AL_DAYS) return;
+  _alSyncFilterSession();
+  AL_DAYS = want;
   loadActionLog();
 }
+
+function _alDaysSeg() {
+  return '<div class="seg" style="margin:0 16px 8px">'
+    + [[7, 'Неделя'], [30, 'Месяц']].map(function (o) {
+      return '<div class="seg-opt' + (AL_DAYS === o[0] ? ' on' : '') + '" role="button" '
+        + 'tabindex="0" onclick="alDays(' + o[0] + ')">' + o[1] + '</div>';
+    }).join('')
+    + '</div>';
+}
+
 function _alVerdictIcon(st) {
   const s = String(st || '');
   if (s === 'ok' || s === 'done' || s === 'success') return '✅';
@@ -172,8 +208,13 @@ function _alVerdictIcon(st) {
 function _alRender() {
   const rows=AL_ROWS;
   if (!rows.length) {
-    txt('alList',empty('🔍','За неделю нет совпадений','Измените запрос или исход.',
-      {label:'Сбросить',fn:'alResetFilters()'}));
+    // Пустота называет ОКНО: «за неделю нет совпадений» под отбором месяца
+    // было бы неправдой, а ещё оно прячет подсказку, что месяц доступен.
+    txt('alList',empty('🔍', AL_DAYS === 30 ? 'За месяц нет совпадений' : 'За неделю нет совпадений',
+      AL_DAYS === 30 ? 'Измените запрос или исход. Дольше месяца журнал не хранится.'
+                     : 'Измените запрос или исход — или посмотрите за месяц.',
+      {label: AL_DAYS === 30 ? 'Сбросить' : 'Показать за месяц',
+       fn: AL_DAYS === 30 ? 'alResetFilters()' : 'alDays(30)'}));
     txt('alMore','');
     return;
   }
@@ -198,7 +239,9 @@ function _alRender() {
       ${r.message ? `<div style="font-size:var(--fs-sm);color:var(--hint);margin-top:6px;white-space:pre-line">${esc(r.message)}</div>` : ''}
     </div>`;
   }).join(''));
-  txt('alMore', _alMoreHtml());
+  txt('alMore', _alMoreHtml()
+    + '<div style="margin:8px 0"><button type="button" class="btn btn-s" style="width:100%" '
+    + 'onclick="alCsv()">⬇️ Журнал файлом (CSV)</button></div>');
 }
 
 function _alMoreHtml() {
@@ -214,7 +257,7 @@ function _alMoreHtml() {
     total: AL_PAGE ? AL_PAGE.total : null,
     maybeMore: !!(AL_PAGE && AL_PAGE.has_more),
     fn: 'loadMoreActionLog',
-    allLabel: 'Совпадений за неделю',
+    allLabel: AL_DAYS === 30 ? 'Совпадений за месяц' : 'Совпадений за неделю',
   });
 }
 

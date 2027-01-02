@@ -25,6 +25,8 @@ import inspect
 
 from services import infra_memory, op_worker
 
+from tests.worker_source import worker_source
+
 
 class _RecordingPool:
     """Пул, который запоминает SQL и аргументы и ничего не исполняет."""
@@ -158,7 +160,7 @@ async def test_dead_session_is_not_a_critical_ban_signal(monkeypatch):
 
 def test_dead_session_call_site_says_so():
     """Иначе мёртвая сессия пишется критическим баном и армирует шторм."""
-    src = inspect.getsource(op_worker)
+    src = worker_source()  # ядро и драйверы (R7)
     i = src.index('"bulk_dm_adhoc", bot=bot')
     seg = src[i:i + 200]
     assert 'event_type="session_dead"' in seg, (

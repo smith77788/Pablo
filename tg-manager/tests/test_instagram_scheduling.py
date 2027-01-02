@@ -97,7 +97,8 @@ def test_worker_rechecks_window_and_reports_skip(env, monkeypatch):
     pool = Pool()
     result = run(campaigns.execute_campaign(pool, None, 8, 42, params))
     assert result["ok"] == 0 and result["skipped"] == 1
-    assert pool.logs[0][-2:] == ("skip", "Окно ответа закрыто")
+    # Последним идёт код итога (R3): статус и текст — перед ним.
+    assert pool.logs[0][-3:] == ("skip", "Окно ответа закрыто", "skipped_dedup")
 
 
 def test_missing_snapshot_is_never_replaced_by_unrendered_template(env, monkeypatch):

@@ -72,6 +72,7 @@ function _strikeEnsureControls() {
   if (!list || !list.parentNode) return;
   const box = document.createElement('div');
   box.id = 'strikeCtl';
+  box.className = 'sb-pass';   // поиск с тем же кантом 16 px, что у тела экрана
   box.innerHTML = '<input type="text" id="strikeSearch" class="inp" placeholder="🔍 Найти цель" aria-label="Поиск по истории жалоб" autocomplete="off" oninput="onStrikeSearch(this.value)" style="margin:0 0 8px">'
     + '<div class="lf-chips" id="strikeChips" role="group" aria-label="Срез истории жалоб"></div>';
   list.parentNode.insertBefore(box, list.previousElementSibling || list);
@@ -98,7 +99,7 @@ function strikeSetState(k) { STRIKE_STATE = k || ''; STRIKE_GROUP = false; reloa
 function strikeToggleGroup() { STRIKE_GROUP = !STRIKE_GROUP; STRIKE_STATE = ''; reloadStrikeList(); }
 
 async function reloadStrikeList() {
-  txt('strikeList', '<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('strikeList', _spinnerHtml);
   try { _strikeTakePage(await api(_strikeHistQuery(0)), false); }
   catch(e) { txt('strikeList', errHtml(errRu(e), 'reloadStrikeList()')); return; }
   renderStrikeList();
@@ -162,7 +163,7 @@ function renderStrikeList() {
       const open = op.op_id ? ` style="cursor:pointer" role="button" tabindex="0" onclick="openOpDetail(${Number(op.op_id)})"` : '';
       // Отложенный заход настойчивой эскалации — отдельная подача, не «в очереди».
       if (op.escalation) {
-        const when = op.scheduled_for ? new Date(op.scheduled_for).toLocaleString('ru-RU') : '';
+        const when = op.scheduled_for ? dt(op.scheduled_for) : '';
         return `<div class="row"${open}>
           <div class="row-ico" style="background:var(--bg-red-16)">🔁</div>
           <div class="row-body">
@@ -230,7 +231,7 @@ function openStrikeDetail(i) {
     // нет). Значок «ещё активна» читался как «операция идёт», хотя все
     // аккаунты отработали, а в списке операций её нет.
     + '<div style="margin-bottom:10px"><span class="badge b-gy">Операция завершена</span> ' + _strikeDownBadge(m.verified_status, m.blocked)
-    + (op.created_at ? ' <span style="font-size:var(--fs-sm);color:var(--hint)">' + esc(new Date(op.created_at).toLocaleString('ru-RU')) + '</span>' : '') + '</div>'
+    + (op.created_at ? ' <span style="font-size:var(--fs-sm);color:var(--hint)">' + esc(dt(op.created_at)) + '</span>' : '') + '</div>'
     + '<div style="font-size:var(--fs-base);max-height:55vh;overflow-y:auto">'
     + (op.reason ? row('Причина', esc(op.reason)) : '')
     + row('Всего жалоб', num(m.reports_total || 0))
@@ -272,7 +273,7 @@ function strikeRepeat(target, reason) {
 
 async function openStrike() {
   push('s-strike');
-  txt('strikeList','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('strikeList',_spinnerHtml);
   document.getElementById('strikeStats').innerHTML='';
   txt('strikeAccessBar','');
   txt('strikeHdrBtn','');
@@ -522,7 +523,7 @@ async function openTakedownKit() {
   if (!_STRIKE_TARGET) { toast('❗ Сначала укажите цель'); return; }
   document.getElementById('mo-takedown').classList.add('show');
   const box = document.getElementById('takedownKitBody');
-  box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  box.innerHTML = _spinnerHtml;
   try {
     const q = 'target='+encodeURIComponent(_STRIKE_TARGET)
             + '&reason='+encodeURIComponent((_STRIKE_CAT&&_STRIKE_CAT.key)||'other');
@@ -551,6 +552,9 @@ async function openTakedownKit() {
 // ── Audience Parser ─────────────────────────────────────────────
 async function openParser() {
   push('s-parser');
+  // Вторая половина Парсера — документы и публикации (screens/doc_lab.js).
+  if (!document.getElementById('parserDocs')) document.getElementById('parserRunsPane').parentElement.insertAdjacentHTML('afterbegin',
+    '<button class="btn btn-s" id="parserDocs" onclick="openDocLab()" style="width:100%;min-height:44px;margin:4px 0">📑 Разобрать документы и публикации</button>');
   showParserTab('runs');
   loadParserRuns();
 }
@@ -567,7 +571,7 @@ async function loadParserRunsMore() { PRUNS_OFFSET = (PARSER_RUNS||[]).length; a
 
 async function loadParserRuns(keep) {
   if (!keep) { PARSER_RUNS = []; PRUNS_OFFSET = 0; }
-  if (!keep) txt('parserRunList','<div class="spin-wrap"><div class="spin"></div></div>');
+  if (!keep) txt('parserRunList',_spinnerHtml);
   try {
     const d = await api('/api/miniapp/parser/runs?limit=30&offset='+PRUNS_OFFSET);
     const _page = listOf(d,'runs');
@@ -615,7 +619,7 @@ async function toggleAudOps() {
   if (!box) return;
   if (box.style.display !== 'none') { box.style.display = 'none'; return; }
   box.style.display = '';
-  box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  box.innerHTML = _spinnerHtml;
   try {
     // Свой запрос, а не PARSER_RUNS: на экране показаны первые тридцать, а
     // собирать базу можно из любой. Берём только те, в которых есть люди —
@@ -714,8 +718,20 @@ async function dropParseAudience(runId, saved) {
   } catch(e) { toast('⚠️ ' + errRu(e, 'Не удалось убрать аудиторию')); }
 }
 
+// Пол — фильтр по parsed_audiences.gender ('' | 'm' | 'f'), состояние в
+// window.AUD_GENDER (свои глобальные модуль не объявляет). Разметку делает
+// сервер по имени (audGender), без неё фильтр отдал бы пустой список.
+function cycleAudGender() { window.AUD_GENDER = {'':'m', m:'f', f:''}[window.AUD_GENDER||'']; loadParsedAudience(AUD_SOURCE); }
+async function audGender() {
+  try {
+    const d = await api('/api/miniapp/parser/audience/gender', {method:'POST', body:'{}'});
+    toast('🚻 Размечено ' + num(d.total) + ': ♂ ' + num(d.m) + ' · ♀ ' + num(d.f) + ' · не понять ' + num(d.unknown));
+    loadParsedAudience(AUD_SOURCE);
+  } catch(e) { toast('⚠️ ' + errRu(e, 'Не удалось разметить пол')); }
+}
+
 function audFilterQS() {
-  let qs = '';
+  let qs = window.AUD_GENDER ? '&gender=' + window.AUD_GENDER : '';
   if (AUD_SOURCE) qs += '&source='+encodeURIComponent(AUD_SOURCE);
   if (AUD_Q) qs += '&q='+encodeURIComponent(AUD_Q);
   for (const k in AUD_FILTERS) if (AUD_FILTERS[k]) qs += '&'+k+'=1';
@@ -755,7 +771,7 @@ async function exportAudience(fmt) {
 
 async function loadParsedAudience(source, append) {
   AUD_SOURCE = source||'';
-  if (!append) { AUD_ROWS = []; AUD_OFFSET = 0; AUD_TOTAL = 0; txt('parserAudList','<div class="spin-wrap"><div class="spin"></div></div>'); }
+  if (!append) { AUD_ROWS = []; AUD_OFFSET = 0; AUD_TOTAL = 0; txt('parserAudList',_spinnerHtml); }
   try {
     const d = await api('/api/miniapp/parser/audience?limit='+AUD_PAGE+'&offset='+AUD_OFFSET+audFilterQS());
     const users = d.users||[];
@@ -771,6 +787,8 @@ async function loadParsedAudience(source, append) {
       ${chip('active','🔥 Активные'+(sl.active!=null?' '+num(sl.active):''))}
       <button class="btn ${AUD_LAST_SEEN>0?'btn-p':'btn-s'}" style="flex:0 0 auto;padding:6px 10px;font-size:var(--fs-sm)" onclick="cycleLastSeen()" title="Был в сети не позже N дней назад">👁 ${AUD_LAST_SEEN>0?'≤'+AUD_LAST_SEEN+'д':'Был в сети'}</button>
       ${chip('not_bot','🚫🤖 Не боты')}
+      <button class="btn ${window.AUD_GENDER?'btn-p':'btn-s'}" style="flex:0 0 auto;padding:6px 10px;font-size:var(--fs-sm)" onclick="cycleAudGender()" title="Пол по имени — сначала «Разметить пол»">🚻 ${{m:'♂ Мужчины',f:'♀ Женщины'}[window.AUD_GENDER]||'Пол'}</button>
+      <button class="btn btn-s" style="flex:0 0 auto;padding:6px 10px;font-size:var(--fs-sm)" onclick="audGender()" title="Оценить пол всей аудитории по имени">🏷 Разметить пол</button>
       <button class="btn btn-s" style="flex:0 0 auto;padding:6px 10px;font-size:var(--fs-sm)" onclick="exportAudience('csv')">📥 CSV</button>
       <button class="btn btn-s" style="flex:0 0 auto;padding:6px 10px;font-size:var(--fs-sm)" onclick="exportAudience('txt')" title="@username/id построчно — для инвайтера">📄 TXT</button>
       <button class="btn btn-s" style="flex:0 0 auto;padding:6px 10px;font-size:var(--fs-sm)" onclick="exportAudience('json')">🗂 JSON</button>
@@ -792,7 +810,7 @@ async function loadParsedAudience(source, append) {
     txt('parserAudList', filterBar+header+AUD_ROWS.map((u,i)=>`
       <div class="row tap" role="button" tabindex="0" onclick="audCopyOne(${i})" title="Скопировать @username или ID">
         <div class="row-body">
-          <div class="row-name">${u.username?'@'+esc(u.username):(esc(u.name)||'ID '+u.tg_user_id)}${u.is_premium?' ⭐':''}${u.is_bot?' 🤖':''}${u.has_phone?' 📱':''}</div>
+          <div class="row-name">${u.username?'@'+esc(u.username):(esc(u.name)||(Number(u.tg_user_id||0)?'ID '+Number(u.tg_user_id):'Без имени'))}${u.is_premium?' ⭐':''}${u.is_bot?' 🤖':''}${u.has_phone?' 📱':''}</div>
           <div class="row-val">${esc(u.source_title)||u.source_type} · ${ago(u.parsed_at)}</div>
         </div>
       </div>
@@ -979,7 +997,7 @@ async function openWorkspaces() {
 }
 
 async function loadWorkspaces() {
-  txt('wsList', '<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('wsList', _spinnerHtml);
   try {
     const d = await api('/api/miniapp/workspaces');
     const ws = d.workspaces||[];
@@ -1008,7 +1026,7 @@ async function loadWorkspaces() {
 // на виду, а лишнего участника надо уметь убрать.
 async function openWsDetail(wsId) {
   push('s-wsdetail');
-  txt('wsdBody','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('wsdBody',_spinnerHtml);
   try {
     const d = await api('/api/miniapp/workspace/'+wsId);
     const w = d.workspace||{};
@@ -1277,7 +1295,7 @@ function selectCleanerOp(op) {
 }
 
 async function loadCleanerAccounts() {
-  txt('cleanerAccList', '<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('cleanerAccList', _spinnerHtml);
   try {
     const d = await api('/api/miniapp/cleaner/accounts');
     CLEANER_ACCS = d.accounts||[];
@@ -1323,11 +1341,15 @@ function cleanerSelectAll(on) {
 function cleanerUpdateBtn() {
   const btn = document.getElementById('cleanerBtn'); if (!btn) return;
   const n = CLEANER_SEL.size;
-  txt('cleanerSelCnt', n ? '· выбрано '+n : '');
+  const over = Math.max(0, n - CLEANER_MAX_ACCS);
+  txt('cleanerSelCnt', n ? '· выбрано ' + num(n)
+      + (over ? ' · это на ' + num(over) + ' больше предела в ' + num(CLEANER_MAX_ACCS) : '') : '');
   const dry = CLEANER_OP!=='read_all_dialogs' && document.getElementById('cleanerDry').checked;
-  btn.disabled = !n;
+  btn.disabled = !n || !!over;
   btn.className = 'btn ' + (dry || CLEANER_OP==='read_all_dialogs' ? 'btn-p' : 'btn-d');
-  btn.textContent = !n ? 'Выберите аккаунты' : (dry ? '🧪 Посчитать' : '🚀 Запустить') + ' · ' + n + ' акк.';
+  btn.textContent = !n ? 'Выберите аккаунты'
+    : over ? 'Снимите ' + num(over) + ' ' + plural(over, 'аккаунт', 'аккаунта', 'аккаунтов')
+    : (dry ? '🧪 Посчитать' : '🚀 Запустить') + ' · ' + n + ' акк.';
 }
 
 function cleanerBody() {
@@ -1391,7 +1413,7 @@ async function loadErrReports(more) {
   // и ответ разбора в нём — до отправителя не доходил вообще.
   if (!more) {
     _ERR_REPS = []; _ERR_PAGE = null;
-    txt('errRepList', '<div class="spin-wrap"><div class="spin"></div></div>');
+    txt('errRepList', _spinnerHtml);
   }
   try {
     const d = await api('/api/miniapp/error_reports?limit=20&offset=' + _ERR_REPS.length);
@@ -1533,8 +1555,8 @@ async function openInfraHealthMore() { await openInfraHealth(true); }
 async function openKeywordWatch() {
   push('s-kwwatch');
   KW_ROWS = []; KW_HITS = [];
-  txt('kwwList', '<div class="spin-wrap"><div class="spin"></div></div>');
-  txt('kwHits', '<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('kwwList', _spinnerHtml);
+  txt('kwHits', _spinnerHtml);
   await Promise.all([loadKwWatchers(), loadKwHits()]);
 }
 
@@ -1752,13 +1774,18 @@ async function swarmRole(botId, cluster) {
   } catch(e) { toast('⚠️ '+errRu(e, 'Не удалось сохранить роль бота')); }
 }
 
+async function swarmWeights() {
+  try { (await import('/miniapp/network_routing.js')).openRoutingWeights(); }
+  catch(e) { toast('⚠️ '+errRu(e, 'Раздел не загрузился')); }
+}
+
 async function openSwarmMore() { await openSwarm(true); }
 
 async function openSwarm(keep) {
   if (!keep) {
     SWARM_ROWS = [];
     push('s-swarm');
-    txt('swarmList','<div class="spin-wrap"><div class="spin"></div></div>');
+    txt('swarmList',_spinnerHtml);
   }
   try {
     const d = await api('/api/miniapp/swarm?limit=30&offset=' + SWARM_ROWS.length);
@@ -1770,7 +1797,7 @@ async function openSwarm(keep) {
     if (!rows.length) { txt('swarmList', empty('🐝','Ботов для роя нет',
       'Рой распределяет трафик между ботами по их ролям и результатам — для этого нужен хотя бы один подключённый бот',
       {label:'🤖 К ботам', fn:"goTab('bots')"})); return; }
-    txt('swarmList', rows.map(r=>{
+    txt('swarmList', `<button class="btn btn-s" style="width:100%;margin-bottom:8px" onclick="swarmWeights()">⚖️ Веса маршрутов</button>` + rows.map(r=>{
       const score = r.score?r.score.toFixed(2).replace('.',','):'—';
       const ctr = r.ctr?(r.ctr*100).toFixed(1).replace('.',',')+'%':'—';
       const cvr = r.conversion_rate?(r.conversion_rate*100).toFixed(1).replace('.',',')+'%':'—';
@@ -1802,3 +1829,20 @@ async function openSwarm(keep) {
 
 // ── Presence Packs ──────────────────────────────────────────────
 async function openPresencePacksMore() { PP_OFFSET = PP_ROWS.length; await openPresencePacks(true); }
+
+// Диаграмма сегментов аудитории (вынесена из index.html: монолит только худеет).
+function renderAudSegChart(segments) {
+  const el = document.getElementById('audSegChart');
+  if (!segments.length) { el.innerHTML = '<div class="empty-inline">Нет данных</div>'; return; }
+  const maxCount = Math.max(...segments.map(s => s.count || 0), 1);
+  el.innerHTML = segments.slice(0, 8).map(s => {
+    const pct = ((s.count || 0) / maxCount * 100).toFixed(0);
+    return `<div style="display:flex;align-items:center;gap:8px;padding:4px 0">
+      <span style="font-size:var(--fs-xs);color:var(--hint);min-width:70px;text-align:right">${esc(s.name)}</span>
+      <div style="flex:1;height:18px;background:var(--bg);border-radius:4px;overflow:hidden">
+        <div style="height:100%;width:${pct}%;background:${s.color || 'var(--accent)'};border-radius:4px;transition:width .5s"></div>
+      </div>
+      <span style="font-size:var(--fs-xs);font-weight:600;min-width:40px">${num(s.count || 0)}</span>
+    </div>`;
+  }).join('');
+}

@@ -5,7 +5,8 @@
 // область с index.html, поэтому имена — с приставкой _ig.
 
 let _igData = null;
-let _igWhId = null;
+let _igWhId = null, _igWhSeq = 0;
+let _igWhFailedOnly, _igWhItems;
 let _igCrm = null;
 const _IG_CRM_KINDS = ['amocrm', 'bitrix24'];
 
@@ -257,20 +258,20 @@ async function igSaveWebhook() {
 }
 
 async function openWebhook(id, focusFilter) {
-  if (_igWhId !== id) _igRenderWebhook.failedOnly = false;
+  if (_igWhId !== id) _igWhFailedOnly = false;
   _igWhId = id;
-  const seq = openWebhook.seq = (openWebhook.seq || 0) + 1;
+  const seq = ++_igWhSeq;
   _igScreen('s-ig-wh', '📡 Получатель', ()=>openWebhook(_igWhId));
   push('s-ig-wh');
   const body = document.getElementById('s-ig-wh-body');
   body.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
   try {
-    const d = await api('/api/miniapp/webhooks/' + id + '/deliveries' + (_igRenderWebhook.failedOnly ? '?failed=1' : ''));
-    if (seq !== openWebhook.seq) return;
+    const d = await api('/api/miniapp/webhooks/' + id + '/deliveries' + (_igWhFailedOnly ? '?failed=1' : ''));
+    if (seq !== _igWhSeq) return;
     body.innerHTML = _igRenderWebhook(d.endpoint, d.deliveries || [], d.total || 0, d.failed || 0);
     if (focusFilter && body.closest('.show')) body.querySelector('[aria-pressed]').focus();
   } catch (e) {
-    if (seq === openWebhook.seq) body.innerHTML = errHtml(errRu(e), 'openWebhook(' + id + ')');
+    if (seq === _igWhSeq) body.innerHTML = errHtml(errRu(e), 'openWebhook(' + id + ')');
   }
 }
 
@@ -294,14 +295,14 @@ function _igRenderWebhook(ep, items, total, failedTotal) {
   h += '<div class="sec">События</div>' + _igHint('Ничего не отмечено — придут все события.') +
     '<div style="margin-top:6px">' + _igEventChecks(ep.events) + '</div>' +
     '<button class="btn btn-s" style="width:100%;margin:6px 0 10px" onclick="igSaveEvents(' + ep.id + ')">Сохранить события</button>';
-  const only = !!_igRenderWebhook.failedOnly;
+  const only = !!_igWhFailedOnly;
   const count = only ? failedTotal : total;
   h += '<div class="sec">Журнал доставок · ' + items.length + ' из ' + count + '</div>' +
     '<button class="btn btn-s" aria-pressed="' + only + '" onclick="igToggleFailedOnly()">Только сбои (' + failedTotal + ')</button>';
   if (!items.length) {
     h += empty('📭', only ? 'Сбоев нет' : 'Доставок пока не было', '');
   }
-  _igRenderWebhook.items = items;
+  _igWhItems = items;
   if (igFailedDeliveries(items).length) {
     h += '<button class="btn btn-s" onclick="igRedeliverFailed()">Повторить сбои из списка</button>';
   }
@@ -395,12 +396,12 @@ function igFailedDeliveries(items) {
 }
 
 function igToggleFailedOnly() {
-  _igRenderWebhook.failedOnly = !_igRenderWebhook.failedOnly;
+  _igWhFailedOnly = !_igWhFailedOnly;
   if (_igWhId) openWebhook(_igWhId, true);
 }
 
 async function igRedeliverFailed() {
-  const ids = igFailedDeliveries(_igRenderWebhook.items).map(it => Number(it.id)).filter(n => n > 0);
+  const ids = igFailedDeliveries(_igWhItems).map(it => Number(it.id)).filter(n => n > 0);
   if (!ids.length) return;
   if (!await askConfirm('Повторить ' + ids.length + ' ' + plural(ids.length, 'неудачную доставку', 'неудачные доставки', 'неудачных доставок') + '? Получатель может получить события повторно.')) return;
   let ok = 0, bad = 0;
@@ -510,6 +511,9 @@ async function igCrmConnect() {
   const kind = window._igCrmKind;
   const btn = document.getElementById('ig-crm-save');
   const err = document.getElementById('ig-crm-err');
+  // Форма могла уже закрыться: без этой проверки подключение падало на
+  // записи в несуществующий узел, и владелец не получал ни CRM, ни ошибки.
+  if (!btn || !err) return;
   err.textContent = '';
   btn.disabled = true;
   const payload = { kind };

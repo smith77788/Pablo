@@ -1,6 +1,6 @@
 // Обход всех модулей с вкладками (SCREEN_MODULES): каждая вкладка открывает
 // свой экран, «назад» не копит вкладки, шапка называет модуль, подсвечена
-// ровно нужная вкладка. Печатает JSON {bad, errors}. Пути к Playwright и
+// ровно нужная вкладка. Печатает JSON {bad, errors, self_check, unreachable}. Пути к Playwright и
 // Chromium — как у screens_smoke.mjs (PLAYWRIGHT_JS, CHROME_BIN).
 import {mkdtempSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -15,7 +15,7 @@ try {
   execFileSync(process.env.PYTHON || 'python3',['-c',
     'from services.miniapp_lazy import build_dir; import sys; build_dir("mini_app", sys.argv[1])',output]);
   browser=await (await chromiumOf()).launch(LAUNCH);
-  const bad=[], errors=[], factoryModuleLoads=[];
+  const bad=[], errors=[], factoryModuleLoads=[], selfChecks=[];
   for(const width of [320,390]) {
     const page=await browser.newPage({viewport:{width,height:800},isMobile:true,hasTouch:true});
     page.on('pageerror',error=>errors.push({width,message:error.message}));
@@ -36,8 +36,12 @@ try {
     });
     await page.goto(base);
     await page.waitForFunction(()=>window.__appBooted&&TK==='synthetic-walk-read');
-    const mismatches=await page.evaluate(async()=>{
+    const walk=await page.evaluate(async()=>{
       const bad=[];
+      // Самопроверка сравнения подписей: на заведомо здоровой паре правило
+      // обязано молчать, на заведомо чужой — срабатывать. Без неё «находок
+      // нет» значит только, что сравнение всегда истинно.
+      let selfCheck=null;
       for (const [mod,m] of Object.entries(SCREEN_MODULES)) {
         for (const t of m.tabs) {
           await modTab(mod,t.key);
@@ -48,17 +52,26 @@ try {
           // Эмодзи в шапке — часть подписи модуля, но textContent в headless
           // иногда отдаёт её без символа. Сверяем текст после эмодзи.
           const norm = s => (s||'').replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{FE0F}]/gu,'').replace(/\s+/g,' ').trim();
+          selfCheck = selfCheck || {same: norm('🔎 Поиск Telegram')===norm('Поиск Telegram'),
+                                    diff: norm('🔎 Поиск Telegram')!==norm('📊 Дашборд')};
           if (top!==t.sid||STACK.length!==1||chips.length!==m.tabs.length||on.join()!==t.key||norm(title)!==norm(m.title))
             bad.push({mod,key:t.key,top,len:STACK.length,chips:chips.length,on,title});
         }
         while(STACK.length) back();
       }
-      return bad;
+      return {bad, selfCheck};
     });
-    bad.push(...mismatches.map(record=>({width,...record})));
+    selfChecks.push(walk.selfCheck);
+    bad.push(...walk.bad.map(record=>({width,...record})));
     await page.close();
   }
-  console.log(JSON.stringify({bad,errors,factoryModuleLoads}));
+  // Обе ширины обязаны дать один и тот же вердикт самопроверки.
+  const self_check={same: selfChecks.every(c=>c&&c.same),
+                    diff: selfChecks.every(c=>c&&c.diff)};
+  // Недостижимых по стенду вкладок тут нет: страница отдаётся по HTTP, и
+  // динамический импорт `/miniapp/…` разрешается. Поле держим, чтобы
+  // tests/test_screen_modules_walk.py замечал появление такой вкладки.
+  console.log(JSON.stringify({bad,errors,factoryModuleLoads,self_check,unreachable:[]}));
 } finally {
   await browser?.close();
   rmSync(output,{recursive:true,force:true});

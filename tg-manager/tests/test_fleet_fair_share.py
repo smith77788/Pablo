@@ -12,8 +12,9 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 
 import pytest
-
 import services.op_worker as ow
+
+from tests.worker_source import worker_source
 
 
 @pytest.fixture(autouse=True)
@@ -348,7 +349,7 @@ def test_rebalance_noop_when_no_rivals_and_none_waiting():
 
 
 def test_busy_fleet_requeues_instead_of_failing():
-    src = open("services/op_worker.py", encoding="utf-8").read()
+    src = worker_source()  # ядро и драйверы (R7)
     # исполнители при занятом флоте возвращают requeue, а не failed
     assert '"status": "requeue"' in src
     assert src.count('"status": "requeue"') >= 3
@@ -360,7 +361,7 @@ def test_busy_fleet_requeues_instead_of_failing():
 
 
 def test_claim_passes_owner_id_at_call_sites():
-    src = open("services/op_worker.py", encoding="utf-8").read()
+    src = worker_source()  # ядро и драйверы (R7)
     # все исполнительные вызовы claim передают owner_id (честный дележ)
     calls = re.findall(r"_claim_available_accounts\(op_id, [a-z_]+(, owner_id)?\)", src)
     # каждый вызов (кроме определения) должен содержать owner_id
@@ -412,7 +413,7 @@ def test_reconciler_wired_into_watchdog_cycle():
     import ast
     import inspect
 
-    src = open("services/op_worker.py", encoding="utf-8").read()
+    src = worker_source()  # ядро и драйверы (R7)
     assert "async def _reconcile_in_operation" in src
     run = ast.parse(inspect.getsource(ow.run)).body[0]
     called = {

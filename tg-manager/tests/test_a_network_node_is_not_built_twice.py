@@ -30,6 +30,8 @@ import os
 
 import pytest
 
+from tests.worker_source import worker_source
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC = os.path.join(ROOT, "services", "op_worker.py")
 
@@ -49,8 +51,7 @@ def _total(name: str) -> float:
 
 
 def _fn(name: str) -> ast.AST:
-    with open(SRC, encoding="utf-8") as fh:
-        src = fh.read()
+    src = worker_source()  # ядро и драйверы (R7)
     for node in ast.walk(ast.parse(src)):
         if isinstance(node, (ast.AsyncFunctionDef, ast.FunctionDef)) and node.name == name:
             return node

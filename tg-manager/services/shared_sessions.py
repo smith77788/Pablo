@@ -49,6 +49,8 @@ import time
 import weakref
 from typing import Any, Awaitable, Callable
 
+from services.bg_tasks import spawn
+
 log = logging.getLogger(__name__)
 
 
@@ -433,6 +435,14 @@ async def _abort_stalled(client) -> None:
     sender = getattr(client, "_sender", None)
     abort = getattr(sender, "_disconnect", None)
     if abort is not None:
+        # Прерывание идёт мимо обёртки disconnect, а Telethon снимает
+        # is_connected() раньше, чем закрывает сокет: без метки мьютекс сессии
+        # счёл бы её свободной, пока сокет ещё открыт. Метку снимет обёртка
+        # disconnect в `_close_client` ниже, вместе с мьютексом.
+        try:
+            client._infragram_closing = True
+        except Exception:
+            pass
         try:
             res = abort(error=ConnectionError(
                 "Telegram не отвечает: общее подключение аккаунта зависло, "
@@ -443,6 +453,10 @@ async def _abort_stalled(client) -> None:
             log.debug("shared_sessions: прерывание зависшего подключения", exc_info=True)
     _metric("infragram_shared_session_closes_total", 1, reason="stalled")
     await _close_client(client)
+    try:
+        client._infragram_closing = False
+    except Exception:
+        pass
 
 
 def _schedule_idle_close(entry: _Entry) -> None:
@@ -454,12 +468,12 @@ def _schedule_idle_close(entry: _Entry) -> None:
         entry.idle_handle = None
         if entry.refs > 0:
             return
-        asyncio.ensure_future(_close_entry(entry, "idle"))
+        spawn(_close_entry(entry, "idle"), name="shared_session_idle_close")
 
     try:
         entry.idle_handle = entry.loop.call_later(idle_close_s(), _fire)
     except Exception:
-        asyncio.ensure_future(_close_entry(entry, "idle"))
+        spawn(_close_entry(entry, "idle"), name="shared_session_idle_close")
 
 
 async def _close_entry(entry: _Entry, reason: str) -> None:
@@ -542,6 +556,86 @@ def release(entry: _Entry) -> None:
         pass
 
 
+# ── Мягкие держатели ─────────────────────────────────────────────────────────
+#
+# «Держать в сети» (services/keep_online) держит общее подключение ради одного
+# присутствия, а не ради дела. Всё, что работает через общее подключение
+# (операции, прогрев), этого не замечает. Но часть путей открывает ОТДЕЛЬНОЕ
+# подключение на мьютексе сессии: проверка здоровья, переподключение при
+# выключенном общем режиме. Пока держит хоть кто-то, такой путь получает
+# «сессия занята», а держатель присутствия держит часами — проверка никогда
+# бы не прошла. Поэтому мягкий держатель уступает: по `yield_soft` он
+# отпускает ссылку, и если других держателей нет, подключение закрывается
+# сразу (а не через простой), освобождая сессию тому, кто её ждёт.
+
+# (id цикла, ключ сессии) → {номер держателя: как уступить}
+_soft: dict[tuple[int, str], dict[int, Callable[[], Awaitable[None]]]] = {}
+
+
+def register_soft(key: str, token: int, on_yield: Callable[[], Awaitable[None]]) -> None:
+    """Пометить держателя `token` подключения `key` мягким (уступает по просьбе)."""
+    _soft.setdefault(_entry_key(key), {})[int(token)] = on_yield
+
+
+def unregister_soft(key: str, token: int) -> None:
+    try:
+        ek = _entry_key(key)
+    except RuntimeError:
+        return
+    bucket = _soft.get(ek)
+    if bucket is None:
+        return
+    bucket.pop(int(token), None)
+    if not bucket:
+        _soft.pop(ek, None)
+
+
+async def yield_soft(key: str) -> bool:
+    """Попросить мягких держателей сессии `key` уступить её.
+
+    True — подключение закрыто и сессия свободна: вызывающий может сразу
+    повторить захват. False — уступать нечего или подключение держит ещё и
+    дело (тогда оно и дальше общее, отдельному пути придётся подождать, как
+    раньше). Никогда не бросает.
+    """
+    try:
+        ek = _entry_key(key)
+    except RuntimeError:
+        return False
+    bucket = _soft.get(ek)
+    entry = _entries.get(ek)
+    if entry is not None and entry.client is not None and entry.refs == 0:
+        # Держателей нет: подключение только досиживает простой перед
+        # закрытием. Ждать его (FLEET_SHARED_IDLE_SEC) незачем — закрываем
+        # сразу, иначе проверка аккаунта, ушедшего от слушателя, получала
+        # «сессия используется».
+        _soft.pop(ek, None)
+        if entry.idle_handle is not None:
+            entry.idle_handle.cancel()
+            entry.idle_handle = None
+        await _close_entry(entry, "yield")
+        return entry.client is None
+    if not bucket or entry is None or entry.client is None:
+        return False
+    if entry.refs > len(bucket):
+        return False
+    for on_yield in list(bucket.values()):
+        try:
+            await on_yield()
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.debug("shared_sessions: мягкий держатель не уступил", exc_info=True)
+    _soft.pop(ek, None)
+    if entry.refs > 0:
+        return False
+    if entry.idle_handle is not None:
+        entry.idle_handle.cancel()
+        entry.idle_handle = None
+    await _close_entry(entry, "yield")
+    return entry.client is None
+
+
 def holders(key: str) -> int:
     """Сколько держателей у общего подключения (0 — нет подключения)."""
     try:
@@ -577,6 +671,7 @@ async def close_all() -> int:
             n += 1
             await _close_client(client)
     _entries.clear()
+    _soft.clear()
     return n
 
 
@@ -585,6 +680,7 @@ async def close_all() -> int:
 _OWN = frozenset({
     "_sc_key", "_sc_account_id", "_sc_connect", "_sc_detached_factory",
     "_sc_entry", "_sc_detached", "_sc_pending", "_sc_handlers", "_sc_finalizer",
+    "_sc_last",
 })
 
 
@@ -610,12 +706,29 @@ class SharedClient:
         object.__setattr__(self, "_sc_pending", {})
         object.__setattr__(self, "_sc_handlers", [])
         object.__setattr__(self, "_sc_finalizer", None)
+        object.__setattr__(self, "_sc_last", None)
 
     # -- внутреннее --
     def _sc_target(self):
         entry = object.__getattribute__(self, "_sc_entry")
-        if entry is not None and entry.client is not None:
-            return entry.client
+        if entry is not None:
+            if entry.client is not None:
+                object.__setattr__(self, "_sc_last", entry.client)
+                return entry.client
+            # Держатель подключён, но общее подключение прямо сейчас
+            # переподключается (сеть оборвалась, клиента под ним меняют). Раньше
+            # держатель здесь уходил в «отдельный» режим: строил СВОЙ клиент на
+            # ту же сессию, дальше работал только с ним, а свою долю общего
+            # подключения не отдавал до сборки мусора — подключение не
+            # закрывалось, мьютекс сессии держался. Нашёл перебор порядков
+            # событий (tests/session_model.py). Теперь отвечает прежний клиент:
+            # он отключён, и запрос получает честное «нет связи», после
+            # которого вызывающий переподключается через connect().
+            last = object.__getattribute__(self, "_sc_last")
+            if last is not None:
+                return last
+            raise ConnectionError(
+                "общее подключение аккаунта переподключается — повтор позже")
         det = object.__getattribute__(self, "_sc_detached")
         if det is None:
             det = object.__getattribute__(self, "_sc_detached_factory")()
@@ -647,6 +760,7 @@ class SharedClient:
                               object.__getattribute__(self, "_sc_account_id"),
                               object.__getattribute__(self, "_sc_connect"))
         object.__setattr__(self, "_sc_entry", entry)
+        object.__setattr__(self, "_sc_last", entry.client)
         pending = object.__getattribute__(self, "_sc_pending")
         for k_, v_ in list(pending.items()):
             try:
@@ -662,12 +776,22 @@ class SharedClient:
     async def disconnect(self, *a, **k):
         det = object.__getattribute__(self, "_sc_detached")
         if det is not None:
+            if object.__getattribute__(self, "_sc_entry") is not None:
+                # Не бывает после правки _sc_target, но доля общего
+                # подключения не должна теряться ни при каком пути.
+                await SharedClient._sc_release_entry(self)
             r = det.disconnect(*a, **k)
             return (await r) if inspect.isawaitable(r) else r
+        await SharedClient._sc_release_entry(self)
+        return None
+
+    async def _sc_release_entry(self) -> None:
+        """Отдать свою долю общего подключения (без «отдельного» клиента)."""
         entry = object.__getattribute__(self, "_sc_entry")
         if entry is None:
             return None
         object.__setattr__(self, "_sc_entry", None)
+        object.__setattr__(self, "_sc_last", None)
         handlers = object.__getattribute__(self, "_sc_handlers")
         if entry.client is not None:
             for cb, ev in handlers:

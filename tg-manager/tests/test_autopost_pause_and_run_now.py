@@ -37,6 +37,15 @@ let calls = []; let asked = 0;
 async function api(url, opt){ calls.push([url,opt?.method,opt?.editorScope,opt?.editorActive?.()]); return ROWS; }
 async function askConfirm(){ asked++; return true; }
 function toast(){} function errRu(e){ return String(e); }
+// Общие двери экрана: кнопка «Показать ещё» и экранирование для onclick.
+// Накопитель страниц объявлен здесь же — в `index.html` он глобальный, а
+// функция вызывается в этой песочнице в одиночку.
+var _CM_AP_ROWS = {};
+function escJs(s){ return String(s).replace(/'/g, "\\'"); }
+function moreBtn(shown, total, fn){
+  return Number(total) > Number(shown)
+    ? '<button onclick="' + fn + '">Показать ещё</button>' : '';
+}
 """
 
 
@@ -58,7 +67,7 @@ def test_buttons_follow_the_status():
     out = _node("const ROWS = " + json.dumps(rows) + ";" + _STUB + state.group(0) + _fn("loadChAutoposts")
                 + "\nconst session={}; loadChAutoposts(5, 'chdAutoposts', "
                   "{session,matches:()=>true,active:()=>true}).then(() => {"
-                  "if(calls.length!==1 || calls[0][0]!=='/api/miniapp/channels/autoposts?limit=200&channel_id=5' || calls[0][2]!==session || calls[0][3]!==true) throw Error('bad autopost read');"
+                  "if(calls.length!==1 || calls[0][0]!=='/api/miniapp/channels/autoposts?limit=100&offset=0&channel_id=5' || calls[0][2]!==session || calls[0][3]!==true) throw Error('bad autopost read');"
                   "const h = box.innerHTML; const part = i => h.split('openOpDetail(' + i + ')')[1].split('</div>\\n    </div>')[0];"
                   "console.log(JSON.stringify([1,2,3].map(i => ["
                   " part(i).includes(\"'pause'\"), part(i).includes(\"'resume'\"),"

@@ -11,6 +11,8 @@ from __future__ import annotations
 import logging
 
 import asyncpg
+
+from bot.utils import danger_gate
 from aiogram import F, Router
 from aiogram.filters import Command, CommandObject
 from aiogram.types import BufferedInputFile, Message
@@ -91,6 +93,8 @@ async def cmd_delete_my_data(message: Message, command: CommandObject,
             f"Чтобы удалить, отправьте: <code>/delete_my_data {CONFIRM_WORD}</code>",
             parse_mode="HTML", reply_markup=terminal_kb())
         return
+    if await danger_gate.refused(pool, uid, message):
+        return
     try:
         res = await owner_data.delete_owner_data(pool, uid)
     except owner_data.OwnerDataDeleteError:
@@ -107,5 +111,6 @@ async def cmd_delete_my_data(message: Message, command: CommandObject,
             reply_markup=terminal_kb())
         return
     rows = sum(res["deleted"].values())
+    danger_gate.done(pool, uid, "data_delete", f"строк удалено: {rows}")
     await message.answer(f"✅ Удалено записей: {rows}. Ваши данные стёрты.",
                          reply_markup=terminal_kb())

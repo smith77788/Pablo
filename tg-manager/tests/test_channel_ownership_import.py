@@ -22,6 +22,8 @@ import pathlib
 from database import db
 
 from tests.miniapp_source import api_function, api_source
+from tests.worker_source import worker_file_of
+
 _ROOT = pathlib.Path(__file__).resolve().parent.parent
 
 
@@ -155,7 +157,7 @@ def test_channel_filter_keeps_only_owned():
 
 def test_import_ops_filter_by_role_in_source():
     for fn in ("_exec_channel_import_all", "_exec_group_import_all"):
-        src = _no_comments(_func_source("services/op_worker.py", fn))
+        src = _no_comments(_func_source(worker_file_of(fn), fn))
         assert "is_admin" in src and "is_creator" in src, (
             f"{fn} обязана фильтровать импорт по роли аккаунта (is_admin/is_creator)"
         )

@@ -40,10 +40,13 @@ def test_accepted_operation_has_exact_card_in_feed_and_private_bot_without_firin
     assert op_name("global_presence_channel")[:24] in title
     assert "62%" in body and "уверенность: средняя" in body
     assert "заверш" not in title
-    assert kwargs["defer_operation_start"] is True
+    # «Принята исполнителем» — только лента мини-аппа (решение владельца
+    # 23.12.2026): операцию он запустил сам, в Telegram идёт итог, а не шаг.
+    assert kwargs["miniapp_feed_only"] is True
+    assert "defer_operation_start" not in kwargs
+    assert kwargs["reply_markup"] is None
     assert kwargs["dedup_key"] == f"start:{OP_ID}"
     assert safe_link(kwargs["link"]) == {"fn":"openOpDetail","arg":str(OP_ID)}
-    assert _action(kwargs) == OP_ID
 
 
 @pytest.mark.parametrize(("final_status","label"),[("failed","завершилась с ошибкой"),("partial","завершена частично")])

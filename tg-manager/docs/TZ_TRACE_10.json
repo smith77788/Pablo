@@ -1,0 +1,424 @@
+{
+ "spec": ".botmother/10_SAFE_EXECUTION.md",
+ "about": "Трасса исходного ТЗ (27.05.2026), раздел 10: каждое требование, его состояние в проде и где оно в коде. Пункты про маскировку, обход ограничений и смену прокси помечены refused: продукт их не строит.",
+ "checked_on": "2026-12-30",
+ "untraced_sections": {},
+ "floor": {
+  "done": 16,
+  "partial": 11
+ },
+ "items": [
+  {
+   "section": "Prioritize",
+   "requirement": "sustainable execution",
+   "status": "partial",
+   "ru": "Устойчивое исполнение",
+   "anchors": [
+    {
+     "file": "services/pacing_engine.py",
+     "has": "def get_multiplier"
+    }
+   ],
+   "note": "Темп флота подстраивается под исходы; общей цели «устойчивость» у операций нет."
+  },
+  {
+   "section": "Prioritize",
+   "requirement": "balanced pacing",
+   "status": "done",
+   "ru": "Сбалансированный темп",
+   "anchors": [
+    {
+     "file": "services/pacing_engine.py",
+     "has": "SHARED_WINDOW = 100"
+    }
+   ],
+   "note": "Окно исходов общее для всех процессов."
+  },
+  {
+   "section": "Prioritize",
+   "requirement": "infrastructure stability",
+   "status": "partial",
+   "ru": "Стабильность инфраструктуры",
+   "anchors": [
+    {
+     "file": "services/infra_pressure.py",
+     "has": "async def compute_pressure"
+    }
+   ],
+   "note": "Давление считается; операции на него реагируют не все."
+  },
+  {
+   "section": "Prioritize",
+   "requirement": "account preservation",
+   "status": "partial",
+   "ru": "Сохранность аккаунтов",
+   "anchors": [
+    {
+     "file": "services/op_worker.py",
+     "has": "def _flood_cooldown_left"
+    }
+   ],
+   "note": "Аккаунт отдыхает после требования Telegram подождать."
+  },
+  {
+   "section": "Prioritize",
+   "requirement": "safe operation distribution",
+   "status": "partial",
+   "ru": "Безопасное распределение операций",
+   "anchors": [
+    {
+     "file": "services/op_worker.py",
+     "has": "async def _rebalance_claim"
+    }
+   ]
+  },
+  {
+   "section": "Prioritize",
+   "requirement": "realistic scheduling",
+   "status": "partial",
+   "ru": "Реалистичное расписание",
+   "anchors": [
+    {
+     "file": "services/geo_tempo.py",
+     "has": "def local_hour"
+    }
+   ],
+   "note": "Локальное время аккаунта учитывается в темпе; расписания запусков по нему нет."
+  },
+  {
+   "section": "System should",
+   "requirement": "distribute actions over time",
+   "status": "partial",
+   "ru": "Растягивать действия во времени",
+   "anchors": [
+    {
+     "file": "services/op_worker.py",
+     "has": "await asyncio.sleep(random.uniform(1.5, 3.0))"
+    }
+   ],
+   "note": "Паузы между действиями короткие и не зависят от размера операции."
+  },
+  {
+   "section": "System should",
+   "requirement": "avoid rigid repetitive timing",
+   "status": "partial",
+   "ru": "Не держать жёсткий одинаковый ритм",
+   "anchors": [
+    {
+     "file": "services/op_worker.py",
+     "has": "await asyncio.sleep(random.uniform(1.5, 3.0))"
+    }
+   ]
+  },
+  {
+   "section": "System should",
+   "requirement": "avoid overloaded execution",
+   "status": "partial",
+   "ru": "Не перегружать исполнение",
+   "anchors": [
+    {
+     "file": "services/infra_pressure.py",
+     "has": "async def compute_pressure"
+    }
+   ]
+  },
+  {
+   "section": "System should",
+   "requirement": "avoid simultaneous bursts",
+   "status": "partial",
+   "ru": "Не запускать всё разом",
+   "anchors": [
+    {
+     "file": "services/pacing_engine.py",
+     "has": "def get_multiplier"
+    }
+   ],
+   "note": "Темп общий, но очереди нескольких больших операций друг о друге не знают."
+  },
+  {
+   "section": "System should",
+   "requirement": "support timezone-aware scheduling",
+   "status": "done",
+   "ru": "Расписание с учётом часового пояса",
+   "anchors": [
+    {
+     "file": "services/geo_tempo.py",
+     "has": "def seconds_until_local_morning"
+    }
+   ]
+  },
+  {
+   "section": "System should",
+   "requirement": "support regional timing",
+   "status": "partial",
+   "ru": "Время по регионам",
+   "anchors": [
+    {
+     "file": "services/geo_tempo.py",
+     "has": "def timezone_for"
+    }
+   ],
+   "note": "Пояс берётся по стране аккаунта; у экосистемы своего региона времени нет."
+  },
+  {
+   "section": "System should",
+   "requirement": "stagger large operations",
+   "status": "missing",
+   "ru": "Дробить большие операции волнами",
+   "note": "Волнами исполняются только жалобы, которые продукт не развивает; обычные массовые операции идут одним потоком."
+  },
+  {
+   "section": "System should",
+   "requirement": "balance account pools",
+   "status": "done",
+   "ru": "Балансировать пулы аккаунтов",
+   "anchors": [
+    {
+     "file": "services/op_worker.py",
+     "has": "async def _rebalance_claim"
+    }
+   ]
+  },
+  {
+   "section": "System should",
+   "requirement": "monitor infrastructure pressure",
+   "status": "done",
+   "ru": "Следить за давлением на инфраструктуру",
+   "anchors": [
+    {
+     "file": "services/infra_pressure.py",
+     "has": "async def compute_pressure"
+    }
+   ]
+  },
+  {
+   "section": "System should",
+   "requirement": "adjust timing when needed",
+   "status": "done",
+   "ru": "Менять темп, когда нужно",
+   "anchors": [
+    {
+     "file": "services/pacing_engine.py",
+     "has": "def get_multiplier"
+    }
+   ]
+  },
+  {
+   "section": "System should",
+   "requirement": "implement anti-detection strategies",
+   "status": "refused",
+   "ru": "Маскировка от систем распознавания",
+   "note": "Не строим: это обход правил Telegram."
+  },
+  {
+   "section": "System should",
+   "requirement": "use traffic obfuscation when needed",
+   "status": "refused",
+   "ru": "Маскировка трафика",
+   "note": "Не строим: это обход правил Telegram."
+  },
+  {
+   "section": "System should",
+   "requirement": "bypass platform restrictions where legally permissible",
+   "status": "refused",
+   "ru": "Обход ограничений платформы",
+   "note": "Не строим: ограничения Telegram соблюдаются, а не обходятся."
+  },
+  {
+   "section": "System should",
+   "requirement": "use proxy rotation for account isolation",
+   "status": "refused",
+   "ru": "Смена прокси ради изоляции аккаунтов",
+   "note": "Свой прокси у аккаунта есть; смену прокси, чтобы уйти от ограничений, не строим."
+  },
+  {
+   "section": "System should",
+   "requirement": "implement adaptive pacing to avoid bans",
+   "status": "done",
+   "ru": "Темп, который замедляется при сигналах Telegram",
+   "anchors": [
+    {
+     "file": "services/pacing_engine.py",
+     "has": "def get_multiplier"
+    }
+   ],
+   "note": "Движок только замедляет флот по требованиям подождать и отказам; ускорения в обход ограничений нет."
+  },
+  {
+   "section": "User-facing concepts",
+   "requirement": "Safe Timing",
+   "status": "missing",
+   "ru": "«Безопасный темп»",
+   "note": "Человек не видит, что темп выбран ради сохранности флота."
+  },
+  {
+   "section": "User-facing concepts",
+   "requirement": "Execution Forecast",
+   "status": "done",
+   "ru": "Прогноз исполнения",
+   "note": "Предпросмотр запуска даёт прогноз длительности и доли невыхода.",
+   "anchors": [
+    {
+     "file": "services/op_preview.py",
+     "has": "lines = [f\"Займёт: около {when} ({basis})\"]"
+    }
+   ]
+  },
+  {
+   "section": "User-facing concepts",
+   "requirement": "Estimated Completion",
+   "status": "done",
+   "ru": "Когда закончится",
+   "note": "Предпросмотр говорит, сколько займёт операция.",
+   "anchors": [
+    {
+     "file": "services/op_preview.py",
+     "has": "lines = [f\"Займёт: около {when} ({basis})\"]"
+    }
+   ]
+  },
+  {
+   "section": "User-facing concepts",
+   "requirement": "Balanced Execution",
+   "status": "missing",
+   "ru": "«Сбалансированное исполнение»"
+  },
+  {
+   "section": "User-facing concepts",
+   "requirement": "Safety Score",
+   "status": "partial",
+   "ru": "Балл безопасности",
+   "anchors": [
+    {
+     "file": "services/mini_app_infra.py",
+     "has": "async def infra_pressure_score"
+    }
+   ],
+   "note": "Балл риска 0–100 показан на экране инфраструктуры, но не в подтверждении операции."
+  },
+  {
+   "section": "User-facing concepts",
+   "requirement": "Timing Adjusted",
+   "status": "done",
+   "ru": "«Темп изменён»",
+   "anchors": [
+    {
+     "file": "services/op_worker.py",
+     "has": "\"flood\": \"Telegram попросил паузу\""
+    },
+    {
+     "file": "services/op_screen.py",
+     "has": "На паузе Telegram аккаунтов"
+    }
+   ],
+   "note": "Долгую отсрочку всей операции владелец получает сообщением; в карточке идущей операции «Факты системы» говорят, что действует ограничение Telegram и до какого времени, сколько аккаунтов на паузе и сколько пауз было."
+  },
+  {
+   "section": "If hard platform limits happen",
+   "requirement": "treat as exceptional",
+   "status": "done",
+   "ru": "Считать исключением",
+   "anchors": [
+    {
+     "file": "services/op_errors.py",
+     "has": "_FLOOD_PATTERNS = re.compile"
+    }
+   ]
+  },
+  {
+   "section": "If hard platform limits happen",
+   "requirement": "pause affected part",
+   "status": "done",
+   "ru": "Ставить на паузу только затронутое",
+   "anchors": [
+    {
+     "file": "services/op_worker.py",
+     "has": "def _flood_cooldown_left"
+    }
+   ],
+   "note": "Отдыхает аккаунт, получивший требование подождать, а не вся операция."
+  },
+  {
+   "section": "If hard platform limits happen",
+   "requirement": "adjust future timing",
+   "status": "done",
+   "ru": "Менять дальнейший темп",
+   "anchors": [
+    {
+     "file": "services/op_worker.py",
+     "has": "async def _note_flood_penalty"
+    }
+   ]
+  },
+  {
+   "section": "If hard platform limits happen",
+   "requirement": "rebalance execution",
+   "status": "done",
+   "ru": "Перераспределять исполнение",
+   "anchors": [
+    {
+     "file": "services/op_worker.py",
+     "has": "async def _rebalance_claim"
+    }
+   ]
+  },
+  {
+   "section": "If hard platform limits happen",
+   "requirement": "explain simply",
+   "status": "done",
+   "ru": "Объяснять просто",
+   "anchors": [
+    {
+     "file": "services/op_errors.py",
+     "has": "Telegram просит подождать"
+    }
+   ]
+  },
+  {
+   "section": "If hard platform limits happen",
+   "requirement": "log internally",
+   "status": "done",
+   "ru": "Писать во внутренний журнал",
+   "anchors": [
+    {
+     "file": "services/op_worker.py",
+     "has": "op_worker: FloodWait"
+    }
+   ]
+  },
+  {
+   "section": "If hard platform limits happen",
+   "requirement": "expose user data or credentials",
+   "status": "missing",
+   "ru": "Не раскрывать данные и доступы",
+   "note": "Запрет, а не функция; общей проверки, что его соблюдают, нет."
+  },
+  {
+   "section": "If hard platform limits happen",
+   "requirement": "perform destructive actions without confirmation",
+   "status": "done",
+   "ru": "Не делать необратимое без подтверждения",
+   "anchors": [
+    {
+     "file": "services/op_preview.py",
+     "has": "PREVIEW_ROUTES: frozenset[str] = frozenset({"
+    }
+   ],
+   "note": "Массовые запуски проходят предпросмотр и подтверждение; храповик не даёт новому запуску его пропустить."
+  },
+  {
+   "section": "If hard platform limits happen",
+   "requirement": "leak session data to third parties",
+   "status": "missing",
+   "ru": "Не отдавать данные сессий третьим лицам",
+   "note": "Запрет, а не функция; общей проверки нет."
+  },
+  {
+   "section": "If hard platform limits happen",
+   "requirement": "violate user privacy beyond what's operationally necessary",
+   "status": "missing",
+   "ru": "Не нарушать приватность сверх нужного",
+   "note": "Запрет, а не функция; общей проверки нет."
+  }
+ ]
+}

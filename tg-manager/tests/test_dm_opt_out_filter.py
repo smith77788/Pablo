@@ -19,6 +19,8 @@ from services.dm_engine import (
     opt_out_keys,
 )
 
+from tests.worker_source import worker_file_of
+
 _ROOT = pathlib.Path(__file__).resolve().parent.parent
 
 
@@ -139,7 +141,7 @@ def test_campaign_runner_applies_opt_out():
 
 
 def test_adhoc_blast_applies_opt_out():
-    src = _func_source("services/op_worker.py", "_exec_bulk_dm_adhoc")
+    src = _func_source(worker_file_of("_exec_bulk_dm_adhoc"), "_exec_bulk_dm_adhoc")
     assert "filter_opted_out_refs" in src and "load_opted_out" in src, (
         "разовая рассылка обязана фильтровать получателей по реестру «не писать»"
     )

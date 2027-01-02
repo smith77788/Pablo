@@ -52,7 +52,7 @@ def test_empty_values_are_rejected_not_silently_saved():
 
 def test_text_goes_through_the_same_validation_as_create():
     body = _body()
-    assert "validate_string" in body and "check_sql_suspicious" in body
+    assert "validate_string" in body and "check_sql_suspicious" not in body
     assert "max_len=4096" in body
 
 

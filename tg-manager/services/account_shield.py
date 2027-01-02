@@ -794,7 +794,10 @@ async def _notify_pause(
         # (идёт и в тихие часы). Ключ — аккаунт: паузы разных аккаунтов не
         # делят один слот анти-спама.
         from database import db as _db
+        # Пауза записалась — она снимется сама, это только запись в ленте.
+        # В Telegram идёт лишь случай, когда пауза не записалась.
         await _db.notify_if_enabled(pool, bot, owner_id, "restriction", text,
-                                    dedup_key=f"shield:{decision.account_id}:{bool(applied)}")
+                                    dedup_key=f"shield:{decision.account_id}:{bool(applied)}",
+                                    miniapp_feed_only=bool(applied))
     except Exception as exc:
         log.debug("account_shield._notify_pause owner=%d: %s", owner_id, exc)

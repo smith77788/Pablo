@@ -44,3 +44,21 @@ def test_sql_and_wiring():
     assert "crm_pace" in (root / "services/crm_weekly.py").read_text()
     from services.crm_weekly import digest_text
     assert "📈 Месяц" in digest_text({"pace": "📈 Месяц: 1"})
+
+
+def test_forecast_accuracy_line():
+    snaps = [{"currency": "UAH", "estimate": 9_000_000}, {"currency": "USD", "estimate": 100}]
+    rows = [{"currency": "UAH", "prev_full": 10_000_000}]
+    t = cp.check_line(snaps, rows, day=5)
+    assert t == "🎯 Прогноз на прошлый месяц был около 90 000 UAH, вышло 100 000 UAH: точность 90%."
+    assert cp.check_line(snaps, rows, day=11) is None
+    assert cp.check_line([], rows, day=2) is None
+    assert cp.check_line(snaps, [{"currency": "UAH", "prev_full": 0}], day=2) is None
+    assert cp.check_line([{"currency": "UAH", "estimate": 30_000_000}], rows, day=1).endswith("точность 0%.")
+
+
+def test_snapshot_sql():
+    assert "ON CONFLICT (owner_id, month, currency) DO NOTHING" in cp._SNAP_SQL
+    assert "owner_id = $1" in cp._PREV_SNAP_SQL and cp.SNAP_DAY == 14
+    root = Path(cp.__file__).parents[1]
+    assert "crm_pace_snaps" in (root / "schema_v504_crm_pace_snaps.sql").read_text()

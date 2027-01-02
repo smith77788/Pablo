@@ -155,7 +155,7 @@ def test_warmup_paths_sleep_through_the_yielding_pause():
 
 
 def test_global_presence_defers_targets_of_busy_accounts_instead_of_failing():
-    src = _func_src("services/op_worker.py", "_exec_global_presence_channel")
+    src = _func_src("services/op_drivers/presence.py", "_exec_global_presence_channel")
     assert "claim_background_held(" in src
     busy = src.index("int(acc_id) in _busy_ids")
     failed = src.index('"Аккаунт недоступен"')

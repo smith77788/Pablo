@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import ast
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -18,6 +17,8 @@ from services import (
     va_media,
     va_strategy,
 )
+
+from tests.worker_source import worker_source
 
 
 @pytest.fixture
@@ -129,7 +130,7 @@ def test_missing_required_download_is_not_a_text_only_success():
     assert va_media.require_download({"require_media": True}, b"")["status"] == "failed"
     assert va_media.require_download({"require_media": True}, b"photo") is None
     assert va_media.require_download({}, None) is None
-    source = (Path(__file__).resolve().parents[1] / "services/op_worker.py").read_text(encoding="utf-8")
+    source = worker_source()  # ядро и драйверы (R7)
     tree = ast.parse(source)
     worker = next(node for node in ast.walk(tree)
                   if isinstance(node, ast.AsyncFunctionDef) and node.name == "_exec_mass_publish")

@@ -23,7 +23,9 @@ import asyncio
 import os
 import re
 
-from services import op_worker, op_status
+from services import op_status, op_worker
+
+from tests.worker_source import top_level_end, worker_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -35,9 +37,9 @@ def _read(rel: str) -> str:
 
 def _crash_branch() -> str:
     """Ветка `if not requeued:` пути исключения — от неё и до конца обработчика."""
-    body = _read("services/op_worker.py")
+    body = worker_source()
     start = body.index("async def _run_op_task(")
-    end = body.index("async def _exec_bulk_bot_edit")
+    end = top_level_end(body, "_run_op_task")
     task = body[start:end]
     i = task.index("            if not requeued:")
     return task[i:]
@@ -154,7 +156,7 @@ def test_the_crash_branch_is_visible_outside_the_log():
     assert "_announce_op_outcome(" in branch, (
         "упавшие операции не попадали ни на график исходов, ни в аудит, ни в "
         "память организма")
-    src = _read("services/op_worker.py")
+    src = worker_source()
     door = src[src.index("async def _announce_op_outcome("):]
     door = door[:door.index("\nasync def ", 10)]
     assert "infragram_operations_total" in door, (

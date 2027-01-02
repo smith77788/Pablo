@@ -30,6 +30,8 @@ import os
 
 import pytest
 
+from tests.worker_source import worker_source
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC = os.path.join(ROOT, "services", "op_worker.py")
 
@@ -172,8 +174,7 @@ def test_a_broken_bot_does_not_break_the_watchdog(ow, monkeypatch):
 
 def test_the_worker_actually_runs_this_watchdog():
     """Сторож, которого никто не вызывает, не сторож."""
-    with open(SRC, encoding="utf-8") as f:
-        src = f.read()
+    src = worker_source()  # ядро и драйверы (R7)
     tree = ast.parse(src)
     run = next((n for n in ast.walk(tree)
                 if isinstance(n, (ast.AsyncFunctionDef, ast.FunctionDef))
@@ -238,7 +239,9 @@ def test_the_permanent_door_is_not_used_as_a_recipient_list():
     # импорт стоит отдельной строкой, поэтому вхождений у сторожа два.
     outside = [u for u in users
                if not u.startswith("bot/utils/subscription.py")
-               and not u.startswith("services/op_worker.py")]
+               and not u.startswith("services/op_worker.py")
+               # R7: сам сторож немоты переехал в драйвер сторожей.
+               and not u.startswith("services/op_drivers/watchdogs.py")]
     assert outside == [], (
         "permanent_alert_recipients() используют вне сторожа немоты: "
         f"{outside}. Получателей оповещений резолвят только "

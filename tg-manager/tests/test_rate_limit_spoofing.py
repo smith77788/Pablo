@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import importlib
 import time
+import types
 
 import pytest
 
@@ -97,13 +98,19 @@ def test_ipv6_is_accepted(monkeypatch):
 def test_limiter_does_not_grow_without_bound(monkeypatch):
     s = _sec(monkeypatch, RATE_LIMIT_ENABLED="true", RATE_LIMIT_MAX_KEYS="1000")
 
+    # Часы лимитера под управлением теста: на загруженной машине 500 вызовов
+    # могли занять больше секунды окна, вычистка срабатывала посреди первого
+    # прохода, и тест падал без всякой ошибки в лимитере.
+    clock = [1_000_000.0]
+    monkeypatch.setattr(s, "time", types.SimpleNamespace(time=lambda: clock[0]))
+
     async def _go():
         lim = s._RateLimiter()
         # Окно в 1 секунду: второй проход идёт уже за его пределами.
         for i in range(500):
             await lim.check(f"ip:10.1.{i // 256}.{i % 256}", 100, 1)
         assert len(lim._requests) == 500
-        await asyncio.sleep(1.1)
+        clock[0] += 1.1
         await lim.check("ip:198.51.100.9", 100, 1)
         return lim
 

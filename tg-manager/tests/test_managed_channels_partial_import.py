@@ -47,8 +47,9 @@ import pathlib
 import re
 
 import pytest
-
 from database import db
+
+from tests.worker_source import worker_file_of
 
 _TG_MANAGER_ROOT = pathlib.Path(__file__).resolve().parent.parent
 
@@ -195,7 +196,7 @@ def test_add_managed_channels_upsert_never_regresses_count_to_zero():
 
 
 def test_op_worker_channel_add_persists_member_count():
-    src = _func_source("services/op_worker.py", "_exec_channel_add")
+    src = _func_source(worker_file_of("_exec_channel_add"), "_exec_channel_add")
     assert "add_managed_channels(" in src
     assert 'res.get("members")' in src
 
@@ -207,7 +208,7 @@ def test_op_worker_reclassify_channels_persists_member_counts():
     предикаты очереди и другие поля карточки используют свои COALESCE.
     Реальная запись и сохранение существующих значений проверяются в Postgres.
     """
-    src = _func_source("services/op_worker.py", "_exec_reclassify_channels")
+    src = _func_source(worker_file_of("_exec_reclassify_channels"), "_exec_reclassify_channels")
     assert "meta_map" in src
     assert re.search(
         r"\bmembers_count\s*=\s*COALESCE\(\s*i\.members_count\s*,\s*c\.members_count\s*\)",
@@ -310,13 +311,13 @@ def test_group_factory_import_acc_uses_point_wise_upsert():
 
 
 def test_op_worker_channel_import_all_uses_point_wise_upsert():
-    src = _func_source("services/op_worker.py", "_exec_channel_import_all")
+    src = _func_source(worker_file_of("_exec_channel_import_all"), "_exec_channel_import_all")
     assert "add_managed_channels(" in src
     assert "upsert_managed_channels(" not in _without_comment_lines(src)
 
 
 def test_op_worker_group_import_all_uses_point_wise_upsert():
-    src = _func_source("services/op_worker.py", "_exec_group_import_all")
+    src = _func_source(worker_file_of("_exec_group_import_all"), "_exec_group_import_all")
     assert "add_managed_channels(" in src
     assert "upsert_managed_channels(" not in _without_comment_lines(src)
 
@@ -324,7 +325,7 @@ def test_op_worker_group_import_all_uses_point_wise_upsert():
 def test_op_worker_scan_owned_resources_uses_point_wise_upsert():
     """to_import = owned[:slots_remaining] — срез, обрезанный квотой подписки,
     не полный список ресурсов аккаунта."""
-    src = _func_source("services/op_worker.py", "_exec_scan_owned_resources")
+    src = _func_source(worker_file_of("_exec_scan_owned_resources"), "_exec_scan_owned_resources")
     assert "add_managed_channels(" in src
     assert "upsert_managed_channels(" not in _without_comment_lines(src)
 
@@ -334,7 +335,7 @@ def test_op_worker_channel_add_already_used_point_wise_insert():
     ссылке) уже делал точечный INSERT...ON CONFLICT вручную (без вызова
     upsert_managed_channels/add_managed_channels) — не должен был превратиться
     обратно в полный upsert_managed_channels."""
-    src = _func_source("services/op_worker.py", "_exec_channel_add")
+    src = _func_source(worker_file_of("_exec_channel_add"), "_exec_channel_add")
     assert "upsert_managed_channels(" not in _without_comment_lines(src)
     assert "add_managed_channels(" in src and "reconnect=True" in src
 

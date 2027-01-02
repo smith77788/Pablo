@@ -18,7 +18,9 @@ import io
 import os
 
 from services.contacts_hub import file_import as fi
+
 from tests.miniapp_source import miniapp_source
+from tests.worker_source import worker_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -137,7 +139,7 @@ def test_endpoint_queues_background_import():
 
 
 def test_worker_executor_parses_imports_and_chains_push():
-    src = _src("services/op_worker.py")
+    src = worker_source()
     body = src[src.index("async def _exec_contacts_import("):]
     body = body[:body.index("async def _exec_contacts_push(")]
     # Разбор файла — чистый CPU (xlsx на 50 тыс. строк ~3 с): идёт в потоке,

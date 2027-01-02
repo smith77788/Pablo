@@ -22,10 +22,10 @@ from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
-from bot.callbacks import BmCb, DmCb, SelfPromoCb
+from bot.callbacks import BmCb, SelfPromoCb
 from database import db
 from services import account_manager
-from bot.utils.op_helpers import safe_answer
+from bot.utils.op_helpers import safe_answer, when
 from bot.utils.op_helpers import cancel_kb
 
 log = logging.getLogger(__name__)
@@ -114,7 +114,6 @@ def _list_kb(rows, page: int, total: int, is_adm: bool) -> InlineKeyboardMarkup:
 def _view_kb(tpl_id: int, is_adm: bool) -> InlineKeyboardMarkup:
     kb = InlineKeyboardBuilder()
     kb.button(text="🚀 Опубликовать в каналы", callback_data=SelfPromoCb(action="run_confirm", item_id=tpl_id))
-    kb.button(text="📨 Создать DM-кампанию", callback_data=DmCb(action="menu"))
     if is_adm:
         kb.button(text="🗑 Удалить шаблон", callback_data=SelfPromoCb(action="del_confirm", item_id=tpl_id))
     kb.button(text="◀️ К шаблонам", callback_data=SelfPromoCb(action="list", page=0))
@@ -643,7 +642,7 @@ async def cb_sp_share_link(callback: CallbackQuery, pool: asyncpg.Pool) -> None:
         link = f"https://t.me/{me.username}?start={code}"
     except Exception as e:
         log.warning('handler error in cb_sp_share_link: %s', e)
-        link = "https://t.me/InfragramBot"
+        link = "https://t.me/mexahi3mbot"
     ready_text = (
         f"🚀 Пользуюсь Infragram — автоматизация Telegram на новом уровне. "
         f"Управление каналами, DM-кампании, прогрев аккаунтов — всё в одном месте.\n"
@@ -705,7 +704,7 @@ async def cb_sp_history(
     type_map = {"channel_post": "📢", "dm_blast": "📨", "manual": "✍️"}
     lines = []
     for r in runs:
-        ts = r["created_at"].strftime("%d.%m %H:%M")
+        ts = when(r["created_at"])
         icon = type_map.get(r["run_type"], "•")
         name = (r["tpl_title"] or "?")[:22]
         stat = "⏳" if r["status"] == "running" else f"✅{r['sent']} ⚠️{r['failed']}"

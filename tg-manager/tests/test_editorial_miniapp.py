@@ -14,12 +14,13 @@ import os
 
 import pytest
 from aiohttp import ClientSession, web
-
 from services import channel_brain as cb
 from services import channel_brain_store as store
 from services import editorial_review as er
 from services import mini_app_api as M
+
 from tests.miniapp_source import miniapp_source
+from tests.worker_source import worker_source
 
 UID = 770011
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -351,5 +352,5 @@ async def test_recent_pillars_oldest_first():
 
 
 def test_mass_publish_records_pillar():
-    src = open(os.path.join(ROOT, "services", "op_worker.py"), encoding="utf-8").read()
+    src = worker_source()
     assert 'pillar=params.get("pillar")' in src

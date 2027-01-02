@@ -83,7 +83,10 @@ def test_destructive_row_actions_say_what_they_do():
     for fn, label in (("deleteProxy", "Удалить прокси"),
                       ("deleteAr", "Удалить авто-ответ"),
                       ("deleteTpl", "Удалить шаблон")):
-        m = re.search(r'<span class="icon-btn sm danger"[^>]*onclick="' + fn + r'\(', html)
+        # 13.12.2026: проверялось ещё и имя элемента, а `<button>` с теми же
+        # классами строго лучше `<span role="button">` (фокус и Enter даёт сам
+        # браузер). Требуем класс и подпись, а не тег.
+        m = re.search(r'<(?:span|button) class="icon-btn sm danger"[^>]*onclick="' + fn + r'\(', html)
         assert m, f"{fn}: действие не переведено на .icon-btn sm danger"
         tag = html[m.start():m.start() + 260]
         assert f'aria-label="{label}"' in tag, (

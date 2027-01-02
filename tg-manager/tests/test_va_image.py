@@ -10,41 +10,44 @@ from __future__ import annotations
 import inspect
 
 import pytest
-
 from services import va_image
 
+from tests.worker_source import worker_source
 
-# ── decide_illustration ───────────────────────────────────────────────────────
-
-@pytest.mark.asyncio
-async def test_decide_yes_returns_prompt(monkeypatch):
-    async def fake_complete(system, user, *, timeout=120.0):
-        return '{"need": true, "prompt": "a cozy coffee shop, warm light"}'
-    monkeypatch.setattr("services.ai_claude.complete", fake_complete)
-    need, prompt = await va_image.decide_illustration("Большой анонс нового меню кофейни", "анонс")
-    assert need is True and "coffee" in prompt
-
+# ── Fixed public catalogue generation (separate from private post selection) ──
 
 @pytest.mark.asyncio
-async def test_decide_no_returns_empty(monkeypatch):
-    async def fake_complete(system, user, *, timeout=120.0):
-        return '{"need": false, "prompt": ""}'
-    monkeypatch.setattr("services.ai_claude.complete", fake_complete)
-    need, prompt = await va_image.decide_illustration("Короткая цитата дня про упорство в делах", "цитата")
-    assert need is False and prompt == ""
+async def test_decide_uses_fixed_public_batch_and_strict_gate(monkeypatch):
+    from services import ai_gateway, va_catalog
+    seen = []
 
+    async def fake_complete(prompt, **kw):
+        seen.append((prompt, kw))
+        return "public fixture response"
 
-@pytest.mark.asyncio
-async def test_decide_failopen_on_error(monkeypatch):
-    async def boom(system, user, *, timeout=120.0):
-        raise RuntimeError("no model")
-    monkeypatch.setattr("services.ai_claude.complete", boom)
-    assert await va_image.decide_illustration("Любой достаточно длинный текст поста тут", "") == (False, "")
+    monkeypatch.setattr(ai_gateway, "complete", fake_complete)
+    assert await va_image.decide_illustration() == "public fixture response"
+    assert len(seen) == 1
+    assert seen[0][0] == va_catalog.PUBLIC_BATCH
+    assert seen[0][1]["system"] == va_catalog.SYSTEM
+    assert seen[0][1]["task"] == ai_gateway.TASK_BACKGROUND
+    assert seen[0][1]["va_public_catalog"] is True
+    assert seen[0][1]["max_tokens"] == 6000
 
 
 @pytest.mark.asyncio
-async def test_decide_skips_too_short():
-    assert await va_image.decide_illustration("ок", "") == (False, "")
+async def test_decide_unavailable(monkeypatch):
+    async def no_model(*a, **kw):
+        return None
+    monkeypatch.setattr("services.ai_gateway.complete", no_model)
+    assert await va_image.decide_illustration() is None
+
+
+def test_local_decision_refuses_short_quote_or_unmatched():
+    from services import va_catalog
+    assert va_catalog.select_local("ок", cache_ready=True).kind == "none"
+    assert va_catalog.select_local("Цитата про аналитику и метрики", cache_ready=True).kind == "none"
+    assert va_catalog.select_local("Достаточно длинный частный текст без совпадения", cache_ready=True).kind == "none"
 
 
 # ── generate_image_bytes ──────────────────────────────────────────────────────
@@ -83,8 +86,7 @@ async def test_generate_empty_prompt_is_none():
 # ── Интеграция в op_worker (доставка по media_prompt) ─────────────────────────
 
 def test_op_worker_generates_from_media_prompt():
-    from services import op_worker
-    src = inspect.getsource(op_worker)
+    src = worker_source()  # ядро и драйверы (R7)
     assert "media_prompt" in src and "va_image.generate_image_bytes" in src, (
         "op_worker не генерирует картинку по media_prompt")
 
@@ -92,7 +94,7 @@ def test_op_worker_generates_from_media_prompt():
 # ── Интеграция в publish (решение + media_prompt в операцию) ──────────────────
 
 @pytest.mark.asyncio
-async def test_publish_adds_media_prompt_when_illustration_needed(monkeypatch):
+async def test_publish_adds_catalog_token_when_illustration_needed(monkeypatch):
     from services import channel_admin as ca
 
     captured = {}
@@ -118,8 +120,9 @@ async def test_publish_adds_media_prompt_when_illustration_needed(monkeypatch):
         def caption_fits(t):
             return True
 
-    async def fake_decide(text, pillar=""):
-        return True, "nice photo prompt"
+    async def fake_token(pool, topic):
+        assert topic == "analytics"
+        return "v1:" + "a"*64 + ":analytics"
 
     async def fake_list_refs(pool, owner_id, channel_id):
         return [{"username": "@ref1"}, {"ref_username": "ref2"}]
@@ -135,14 +138,14 @@ async def test_publish_adds_media_prompt_when_illustration_needed(monkeypatch):
     monkeypatch.setattr("services.va_media.get_photo", _VM.get_photo)
     monkeypatch.setattr("services.va_media.choose_photo", _VM.choose_photo)
     monkeypatch.setattr("services.va_media.caption_fits", _VM.caption_fits)
-    monkeypatch.setattr("services.va_image.decide_illustration", fake_decide)
+    monkeypatch.setattr("services.va_catalog.token_for", fake_token)
     monkeypatch.setattr("services.va_references.list_refs", fake_list_refs)
     monkeypatch.setattr("services.operation_bus.submit", fake_submit)
 
-    op_id = await ca.publish(None, 7, 8, "Достаточно длинный текст поста про кофе", "анонс")
+    op_id = await ca.publish(None, 7, 8, "Новые метрики и аналитика, подробный отчёт", "анонс")
     assert op_id == 555
-    assert captured["params"].get("media_prompt") == "nice photo prompt", \
-        "media_prompt не попал в операцию публикации"
+    assert captured["params"]["media_catalog_token"] == "v1:" + "a"*64 + ":analytics"
+    assert "media_prompt" not in captured["params"]
     assert "require_media" not in captured["params"], \
         "ИИ-картинка не должна быть обязательной (сбой генерации → текстом)"
     # приоритет: фото из референса, если есть; ИИ — fallback

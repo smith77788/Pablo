@@ -31,12 +31,20 @@ _INLINE_SAFE_MIME = frozenset({
 })
 
 
+async def _vault_private_response(request: web.Request, response: web.StreamResponse) -> None:
+    # A browser's private HTTP cache can reuse the same URL across Authorization
+    # changes. Every archive response must pass the current owner/session check.
+    if request.path.startswith("/api/miniapp/vault/"):
+        response.headers["Cache-Control"] = "private, no-store"
+
+
 def setup_routes(app: web.Application, pool) -> None:
     """Регистрирует маршруты «Хранилища» на общем приложении мини-аппа."""
+    app.on_response_prepare.append(_vault_private_response)
     # Общие помощники живут в mini_app_api, а он импортирует этот модуль —
     # импорт сверху дал бы цикл. К моменту вызова mini_app_api уже загружен.
+    from services import owner_reason as _owner_reason
     from services.mini_app_api import (
-        _INTERNAL_ERROR,
         _bot_token,
         _err,
         _get_uid,
@@ -44,9 +52,9 @@ def setup_routes(app: web.Application, pool) -> None:
         _json_resp,
         _list_limit,
         _list_offset,
+        _owner_ru,
         _page_meta,
         _resolve_bot_username,
-        _text,
         _vault_export_html,
         log, deny_admin,
     )
@@ -73,6 +81,8 @@ def setup_routes(app: web.Application, pool) -> None:
             )
         return owner_id, None
 
+    # Ошибка чтения может содержать приватный текст, SQL-параметры или
+    # ссылку на вложение. В журнале только фиксированный код причины.
     async def vault_owners(request: web.Request) -> web.Response:
         """Archives available to a platform administrator.
 
@@ -119,9 +129,10 @@ def setup_routes(app: web.Application, pool) -> None:
                             ids.owner_id""",
                 uid,
             )
-        except Exception:
-            log.exception("vault_owners uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+        except Exception as exc:
+            log.error("vault_owners failed (%s)", _owner_reason.classify(exc).code)
+            return _owner_reason.response(
+                exc, fallback="Не удалось прочитать список владельцев хранилища.")
         return _json_resp({"owners": [dict(row) for row in rows], "viewer_id": uid})
 
     async def vault_status(request: web.Request) -> web.Response:
@@ -133,15 +144,20 @@ def setup_routes(app: web.Application, pool) -> None:
         if owner_err is not None:
             return owner_err
         from services import vault_service as _v
-        conn = await _v.active_connection_for_owner(pool, owner_id)
-        botname = await _resolve_bot_username()
-        prefs = await _v.get_notify_prefs(pool, owner_id)
+        try:
+            conn = await _v.active_connection_for_owner(pool, owner_id)
+            botname = await _resolve_bot_username()
+            prefs = await _v.get_notify_prefs(pool, owner_id)
+        except Exception as exc:
+            # Не выдаём сбой основного чтения за отключённое хранилище.
+            log.error("vault_status failed (%s)", _owner_reason.classify(exc).code)
+            return _err("Не удалось прочитать состояние хранилища.", 500)
         # Диагностика «зависания»: почему нет свежих диалогов (отключено / тихо
         # отвалилось / нет Premium). Fail-open — статус не должен падать из-за неё.
         try:
             diag = await _v.diagnostics(pool, owner_id)
-        except Exception:
-            log.exception("vault diagnostics viewer=%s owner=%s", uid, owner_id)
+        except Exception as exc:
+            log.error("vault diagnostics failed (%s)", _owner_reason.classify(exc).code)
             diag = {}
         read_only = owner_id != uid
         return _json_resp({
@@ -178,8 +194,8 @@ def setup_routes(app: web.Application, pool) -> None:
             response = _json_resp(await dialog_report(pool, owner_id, days))
             response.headers["Cache-Control"] = "private, no-store"
             return response
-        except Exception:
-            log.exception("vault_analytics viewer=%s owner=%s", uid, owner_id)
+        except Exception as exc:
+            log.error("vault_analytics failed (%s)", _owner_reason.classify(exc).code)
             return _err("Аналитика хранилища временно недоступна", 503)
 
     async def vault_messages(request: web.Request) -> web.Response:
@@ -224,11 +240,10 @@ def setup_routes(app: web.Application, pool) -> None:
                 filters=filters,
                 newest_first=True,
             )
-        except Exception:
-            log.exception(
-                "vault_messages viewer=%s owner=%s chat=%s", uid, owner_id, chat_id
-            )
-            return _err(_INTERNAL_ERROR, 500)
+        except Exception as exc:
+            log.error("vault_messages failed (%s)", _owner_reason.classify(exc).code)
+            return _owner_reason.response(
+                exc, fallback="Не удалось прочитать сообщения диалога.")
         return _json_resp({"messages": res["messages"], "has_more": res["has_more"],
                            "limit": limit, "offset": offset})
 
@@ -249,9 +264,10 @@ def setup_routes(app: web.Application, pool) -> None:
         try:
             items = await _v.recent_activity(pool, owner_id, kind, limit=lim, offset=off)
             total = await _v.recent_activity_total(pool, owner_id, kind)
-        except Exception:
-            log.exception("vault_recent viewer=%s owner=%s", uid, owner_id)
-            return _err(_INTERNAL_ERROR, 500)
+        except Exception as exc:
+            log.error("vault_recent failed (%s)", _owner_reason.classify(exc).code)
+            return _owner_reason.response(
+                exc, fallback="Не удалось прочитать последние сообщения хранилища.")
         return _json_resp({"items": items, "kind": kind,
                            **_page_meta(off, lim, len(items), total)})
 
@@ -266,18 +282,57 @@ def setup_routes(app: web.Application, pool) -> None:
         if request.method == "POST" and owner_id != uid:
             return _err("Чужое хранилище доступно только для просмотра", 403)
         from services import vault_service as _v
+        writing = False
+        deleted = edited = None
         if request.method == "POST":
             try:
                 body = await request.json()
             except Exception:
                 return _err("Неверный запрос", 400)
-            await _v.set_notify_prefs(
-                pool, owner_id,
-                notify_deleted=body.get("notify_deleted"),
-                notify_edited=body.get("notify_edited"))
-        prefs = await _v.get_notify_prefs(pool, owner_id)
-        return _json_resp({"notify_deleted": prefs["notify_deleted"],
-                           "notify_edited": prefs["notify_edited"]})
+            if not isinstance(body, dict):
+                return _err("Неверный запрос", 400)
+            deleted, edited = body.get("notify_deleted"), body.get("notify_edited")
+            if any(value is not None and not isinstance(value, bool)
+                   for value in (deleted, edited)):
+                return _err("Настройки уведомлений должны быть логическими значениями", 400)
+            writing = deleted is not None or edited is not None
+            if writing:
+                try:
+                    await _v.set_notify_prefs(pool, owner_id, notify_deleted=deleted,
+                                              notify_edited=edited)
+                except Exception as exc:
+                    # An exception could follow a committed UPDATE. Do not invite
+                    # a blind retry or log the private contents of the exception.
+                    log.error("vault_settings_write reason=%s", _owner_reason.classify(exc).code)
+                    return _json_resp({"error": "Не удалось проверить сохранение настроек. "
+                                       "Обновите данные хранилища.",
+                                       "code": "settings_write_unknown"}, 500)
+        try:
+            prefs = await _v.get_notify_prefs(pool, owner_id)
+            if writing:
+                # Disabled/missing connections produce default prefs, not a saved
+                # receipt. A concurrent edit may also supersede the requested values.
+                reason = None
+                if not prefs["active_connection"]:
+                    reason = "no_active_connection"
+                elif (deleted is not None and prefs["notify_deleted"] is not deleted
+                      or edited is not None and prefs["notify_edited"] is not edited):
+                    reason = "mismatch"
+                if reason:
+                    log.warning("vault_settings_readback reason=%s", reason)
+                    return _json_resp({"error": "Не удалось проверить сохранение настроек. "
+                                       "Обновите данные хранилища.",
+                                       "code": "settings_write_unknown"}, 409)
+            return _json_resp({"notify_deleted": prefs["notify_deleted"],
+                               "notify_edited": prefs["notify_edited"]})
+        except Exception as exc:
+            log.error("vault_settings_read reason=%s", _owner_reason.classify(exc).code)
+            if writing:
+                return _json_resp({"error": "Не удалось проверить сохранение настроек. "
+                                   "Обновите данные хранилища.",
+                                   "code": "settings_write_unknown"}, 500)
+            return _json_resp({"error": "Не удалось прочитать настройки уведомлений.",
+                               "code": "settings_read_failed"}, 500)
 
     async def vault_export(request: web.Request) -> web.Response:
         """Экспорт архива (весь или ?chat_id=) в файл: format=json|html."""
@@ -297,9 +352,10 @@ def setup_routes(app: web.Application, pool) -> None:
         from services import vault_service as _v
         try:
             data = await _v.export_data(pool, owner_id, chat_id)
-        except Exception:
-            log.exception("vault_export viewer=%s owner=%s", uid, owner_id)
-            return _err(_INTERNAL_ERROR, 500)
+        except Exception as exc:
+            log.error("vault_export failed (%s)", _owner_reason.classify(exc).code)
+            return _owner_reason.response(
+                exc, fallback="Не удалось выгрузить переписку.")
         if fmt == "json":
             body = json.dumps(data, ensure_ascii=False, indent=2)
             ctype, ext = "application/json; charset=utf-8", "json"
@@ -313,6 +369,7 @@ def setup_routes(app: web.Application, pool) -> None:
                 "Content-Disposition": f'attachment; filename="vault_export.{ext}"',
                 "X-Export-Truncated": "1" if data.get("truncated") else "0",
                 "X-Export-Count": str(data.get("exported", 0)),
+                "Cache-Control": "private, no-store",
             })
 
     async def vault_search(request: web.Request) -> web.Response:
@@ -328,9 +385,10 @@ def setup_routes(app: web.Application, pool) -> None:
         from services import vault_service as _v
         try:
             res = await _v.search_messages(pool, owner_id, q, limit=100)
-        except Exception:
-            log.exception("vault_search viewer=%s owner=%s", uid, owner_id)
-            return _err(_INTERNAL_ERROR, 500)
+        except Exception as exc:
+            log.error("vault_search failed (%s)", _owner_reason.classify(exc).code)
+            return _owner_reason.response(
+                exc, fallback="Не удалось выполнить поиск по хранилищу.")
         # complete=False → архив просмотрен не до конца. Без этого «ничего не
         # найдено» было бы неправдой: раньше поиск молча брал только последние
         # 4000 сообщений.
@@ -374,12 +432,10 @@ def setup_routes(app: web.Application, pool) -> None:
         _b = _Bot(token=token)
         try:
             res = await _v.fetch_media(pool, _b, owner_id, chat_id, msg_id)
-        except Exception:
-            log.exception(
-                "vault_media viewer=%s owner=%s chat=%s msg=%s",
-                uid, owner_id, chat_id, msg_id,
-            )
-            return _err(_INTERNAL_ERROR, 500)
+        except Exception as exc:
+            log.error("vault_media failed (%s)", _owner_reason.classify(exc).code)
+            return _owner_reason.response(
+                exc, fallback="Не удалось получить вложение.")
         finally:
             try:
                 await _b.session.close()
@@ -414,7 +470,7 @@ def setup_routes(app: web.Application, pool) -> None:
                 # Браузер не должен передумывать насчёт типа сам: иначе
                 # «текстовый» файл с разметкой внутри он покажет как страницу.
                 "X-Content-Type-Options": "nosniff",
-                "Cache-Control": "private, max-age=300",
+                "Cache-Control": "private, no-store",
             },
         )
 
@@ -433,7 +489,9 @@ def setup_routes(app: web.Application, pool) -> None:
             body = await request.json()
         except Exception:
             return _err("Неверный запрос", 400)
-        text = _text(body.get("text"))
+        if not isinstance(body, dict) or not isinstance(body.get("text"), str):
+            return _err("Введите текст сообщения", 400)
+        text = body["text"].strip()
         if not text:
             return _err("Введите текст сообщения", 400)
         from services import vault_service as _v
@@ -441,20 +499,31 @@ def setup_routes(app: web.Application, pool) -> None:
         if not token:
             return _err("Бот не настроен", 500)
         from aiogram import Bot as _Bot
-        _b = _Bot(token=token)
+        try:
+            _b = _Bot(token=token)
+        except Exception as exc:
+            log.error("vault reply bot unavailable (%s)", _owner_reason.classify(exc).code)
+            return _json_resp({"error": "Бот недоступен. Ответ не отправлялся.",
+                               "code": "reply_bot_unavailable"}, 503)
         try:
             res = await _v.send_reply(pool, _b, owner_id, chat_id, text)
-        except Exception:
-            log.exception("vault_reply uid=%s chat=%s", uid, chat_id)
-            return _err(_INTERNAL_ERROR, 500)
+        except Exception as exc:
+            log.error("vault_reply outcome unknown (%s)", _owner_reason.classify(exc).code)
+            res = _v.reply_unknown()
         finally:
             try:
                 await _b.session.close()
             except Exception:
                 pass
+        res = _v.reply_receipt(res)
         if not res.get("ok"):
+            if res.get("code"):
+                return _json_resp({"error": _owner_ru(res["error"]), "code": res["code"]}, res["status"])
             return _err(res.get("error") or "Не отправлено", 400)
-        return _json_resp({"ok": True, "message_id": res.get("message_id")})
+        response = {"ok": True, "message_id": res.get("message_id")}
+        if res.get("archive_recorded") is False:
+            response["archive_recorded"] = False
+        return _json_resp(response)
 
     async def vault_dialogs(request: web.Request) -> web.Response:
         """Список диалогов как в Telegram: папки, непрочитанные, ждущие ответа.
@@ -478,9 +547,10 @@ def setup_routes(app: web.Application, pool) -> None:
             res = await _vd.dialogs(pool, owner_id, folder=q.get("folder", "all"),
                                     q=(q.get("q") or "")[:100], limit=limit,
                                     offset=offset)
-        except Exception:
-            log.exception("vault_dialogs viewer=%s owner=%s", uid, owner_id)
-            return _err(_INTERNAL_ERROR, 500)
+        except Exception as exc:
+            log.error("vault_dialogs failed (%s)", _owner_reason.classify(exc).code)
+            return _owner_reason.response(
+                exc, fallback="Не удалось прочитать список диалогов.")
         return _json_resp(res)
 
     async def vault_dialog_info(request: web.Request) -> web.Response:
@@ -498,10 +568,10 @@ def setup_routes(app: web.Application, pool) -> None:
         from services import vault_dialogs as _vd
         try:
             info = await _vd.dialog_info(pool, owner_id, chat_id)
-        except Exception:
-            log.exception("vault_dialog_info viewer=%s owner=%s chat=%s",
-                          uid, owner_id, chat_id)
-            return _err(_INTERNAL_ERROR, 500)
+        except Exception as exc:
+            log.error("vault_dialog_info failed (%s)", _owner_reason.classify(exc).code)
+            return _owner_reason.response(
+                exc, fallback="Не удалось прочитать карточку диалога.")
         if not info:
             return _err("Диалог не найден", 404)
         return _json_resp(info)
@@ -522,22 +592,26 @@ def setup_routes(app: web.Application, pool) -> None:
             body = await request.json()
         except Exception:
             return _err("Неверный запрос", 400)
-        if not isinstance(body, dict):
-            return _err("Неверный запрос", 400)
-        changes = {}
-        for k in ("pinned", "archived", "muted", "read", "handled", "purchased"):
-            if k in body and isinstance(body[k], bool):
-                changes[k] = body[k]
-        if isinstance(body.get("note"), str):
-            changes["note"] = body["note"]
-        if not changes:
-            return _err("Нечего менять", 400)
+        if (not -9_223_372_036_854_775_808 <= chat_id <= 9_223_372_036_854_775_807
+                or chat_id == 0):
+            return _err("Неверный идентификатор чата", 400)
         from services import vault_dialogs as _vd
         try:
+            changes = _vd.validate_state_changes(body)
+        except ValueError:
+            return _err("Некорректные поля состояния диалога", 400)
+        try:
             st = await _vd.set_state(pool, owner_id, chat_id, **changes)
-        except Exception:
-            log.exception("vault_dialog_state uid=%s chat=%s", uid, chat_id)
-            return _err(_INTERNAL_ERROR, 500)
+            if not _vd.state_confirms_changes(st, changes):
+                raise _vd.DialogStateUnknown("receipt_mismatch")
+        except Exception as exc:
+            code = (exc.code if isinstance(exc, _vd.DialogStateUnknown)
+                    else _owner_reason.classify(exc).code)
+            log.warning("vault_dialog_state_unknown code=%s", code)
+            return _json_resp({
+                "error": "Изменение состояния не подтверждено. Обновите данные диалога перед новой попыткой.",
+                "code": "dialog_state_unknown",
+            }, 409)
         return _json_resp({"ok": True, "state": st})
 
     # «Хранилище» (Echo Vault)

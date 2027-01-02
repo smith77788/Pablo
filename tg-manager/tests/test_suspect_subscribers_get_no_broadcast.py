@@ -22,9 +22,12 @@ from __future__ import annotations
 import asyncio
 import inspect
 import pathlib
+import re
 
 from database import db
+
 from tests.miniapp_source import api_source
+from tests.worker_source import worker_source
 
 
 def _run(coro):
@@ -78,9 +81,8 @@ def test_broadcast_executor_skips_suspects():
 
 
 def test_network_broadcast_skips_suspects():
-    from services import op_worker
 
-    src = pathlib.Path(op_worker.__file__).read_text()
+    src = worker_source()  # ядро и драйверы (R7)
     picks = [ln for ln in src.splitlines()
              if "SELECT user_id FROM bot_users" in ln]
     assert picks, "отбор адресатов из bot_users исчез — проверьте тест"
@@ -91,14 +93,31 @@ def test_network_broadcast_skips_suspects():
 
 
 def test_funnels_skip_suspects():
-    """flood_guard чистит funnel_subscriptions у suspect — значит и не заводить."""
+    """flood_guard чистит funnel_subscriptions у suspect — значит и не заводить.
+
+    Мерка считала ЧЕТЫРЕ отдельных запроса — по одному на срез. Срезы уехали в
+    таблицу `_SEGMENT_WHERE`, и запрос стал один: старая форма нашла одну строку
+    из четырёх и покраснела на здоровом коде. Правится измеритель, а не код
+    (CLAUDE.md). Теперь проверяется то, что и должно: КАЖДЫЙ отбор адресатов
+    воронки из `bot_users` несёт `suspect=FALSE`, сколько бы запросов ни было,
+    и ни один довесок среза не подменяет таблицу.
+    """
     from services import auto_funnel
 
     src = pathlib.Path(auto_funnel.__file__).read_text()
-    # Одна дверь отбора + карта срезов; suspect=FALSE обязан стоять в общей
-    # WHERE, иначе воронка заводит накрученных в любом срезе.
-    assert "SELECT user_id FROM bot_users" in src
-    assert "suspect=FALSE" in src, "воронка заводит накрученных"
+    # Запрос бывает склеен из нескольких строк — меряем по тексту целиком,
+    # а не по строке исходника.
+    picks = [m for m in re.finditer(
+        r"SELECT user_id\s*(?:\"\s*\n\s*\")?\s*FROM bot_users", src)]
+    assert picks, "отбор адресатов воронки из bot_users исчез — проверьте мерку"
+    for m in picks:
+        tail = src[m.start(): m.start() + 400]
+        assert "suspect=FALSE" in tail, (
+            "воронка заводит накрученных:\n" + tail[:200])
+    # Довески срезов только сужают — таблицу они не подменяют.
+    for seg, where in auto_funnel._SEGMENT_WHERE.items():
+        assert "bot_users" not in where and "FROM" not in where.upper(), seg
+        assert where == "" or where.lstrip().startswith("AND"), seg
     assert len(auto_funnel._SEGMENT_WHERE) >= 4, (
         f"сегментов воронки стало меньше: {len(auto_funnel._SEGMENT_WHERE)}")
 

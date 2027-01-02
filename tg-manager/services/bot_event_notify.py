@@ -29,6 +29,8 @@
 """
 from __future__ import annotations
 
+from services.app_links import app_route
+
 import asyncio
 import html
 import itertools
@@ -245,6 +247,10 @@ def join_event(cjr: dict) -> dict:
         "crm_native_peer": _native_human_id(user),
         "bio": html.escape((cjr.get("bio") or "").strip()[:120]),
         "link": html.escape((link.get("name") or "").strip()[:40]),
+        # Приметы накрутки кладёт в заявку тот, кто их посчитал
+        # (services/junk_filter). Решение одобрить или отклонить принимает
+        # владелец, и принимать его вслепую он больше не обязан.
+        "junk_marks": [str(x)[:40] for x in (cjr.get("junk_marks") or [])][:3],
     }
 
 
@@ -314,11 +320,23 @@ def join_note(chat: dict | None, batch: list[dict], via_bot: str = "") -> str:
             text += f"\nО себе: {e['bio']}"
         if e.get("link"):
             text += f"\nПо ссылке: {e['link']}"
+        from services.junk_filter import note_text as _junk_note
+        note = _junk_note(e.get("junk_marks"))
+        if note:
+            # Примета — не вина человека и не повод отклонить: продукт этого
+            # не советует, он только называет то, что видит.
+            text += f"\n{html.escape(note)}"
         return text + tail
     names = _names(batch)
     more = f" и ещё {len(batch) - NAMES_MAX}" if len(batch) > NAMES_MAX else ""
+    # В волне заявок приметы каждой читать некогда: говорим, скольких из них
+    # стоит посмотреть глазами.
+    from services.junk_filter import is_junk as _is_junk
+    suspect = sum(1 for e in batch if _is_junk(e.get("junk_marks")))
+    warn = (f"⚠️ Похоже на накрутку: {suspect} из {len(batch)}\n"
+            if suspect else "")
     return (f"📨 <b>{len(batch)} {_plural(len(batch), 'заявка', 'заявки', 'заявок')}"
-            f" на вступление</b> в {where} за минуту\n{names}{more}\n"
+            f" на вступление</b> в {where} за минуту\n{names}{more}\n{warn}"
             f"Одобрить можно в Telegram: «Управление» → «Заявки на вступление».{tail}")
 
 
@@ -691,7 +709,7 @@ def _private_crm_markup(markup, link: dict | None):
             return InlineKeyboardMarkup(inline_keyboard=[*rows, [
                 InlineKeyboardButton(
                     text="📇 Открыть карточку клиента",
-                    web_app=WebAppInfo(url=f"{url}#obj:contacts.{link['arg']}"),
+                    web_app=WebAppInfo(url=app_route(url, f"obj:contacts.{link['arg']}")),
                 ),
             ]])
     except Exception:
@@ -726,7 +744,8 @@ async def _dispatch(pool, main_bot, owner_id: int, *, bot_id: int, event: str, k
         extra["live_key"] = f"lead_phone:{lead_id}:{next(_seq)}"
     await db.notify_if_enabled(pool, main_bot, owner_id, "new_user", text,
                                reply_markup=dm_markup, dedup_key=dedup_key(dedup),
-                               link=link, **extra)
+                               link=link, project={"bot_id": int(bot_id)} if bot_id else None,
+                               **extra)
     if pending:
         _spawn(_phone_followup(pool, main_bot, owner_id, lead_id, batch, chat_id=chat_id,
                                rebuild=rebuild, markup=markup, sent=sent,

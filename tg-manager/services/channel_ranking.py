@@ -158,7 +158,10 @@ async def list_positions(pool, owner_id: int, limit: int = 500, offset: int = 0,
 
 async def check_owner(pool, owner_id: int, *, bot=None) -> dict:
     """Проверить позиции всех активных ключей владельца. Возвращает
-    {checked, found}. Fail-open. Один аккаунт на запрос, с паузами."""
+    {checked, found, details}. Fail-open. Один аккаунт на запрос, с паузами.
+
+    details — по ключу: (ключ, канал, позиция или None, поиск упал) — из них
+    исполнитель операции пишет журнал целей."""
     from services import resource_selector, account_manager
     try:
         rows = await pool.fetch(
@@ -178,6 +181,7 @@ async def check_owner(pool, owner_id: int, *, bot=None) -> dict:
         return {"checked": 0, "found": 0, "error": "нет активных аккаунтов"}
 
     checked = found = 0
+    details: list[tuple] = []
     # Достаём username каналов разом (для сопоставления, если id не совпал).
     unames: dict[int, str] = {}
     try:
@@ -195,12 +199,15 @@ async def check_owner(pool, owner_id: int, *, bot=None) -> dict:
                 acc["session_str"], kw["keyword"], limit=SEARCH_LIMIT, _acc=acc)
         except Exception:
             log.debug("channel_ranking: search failed kw=%s", kw["keyword"])
+            details.append((kw["keyword"], unames.get(int(kw["channel_id"]), ""),
+                            None, True))
             continue
         pos = find_position(results, channel_id=kw["channel_id"],
                             username=unames.get(int(kw["channel_id"]), ""))
         await record(pool, kw["id"], kw["channel_id"], pos)
+        details.append((kw["keyword"], unames.get(int(kw["channel_id"]), ""), pos, False))
         checked += 1
         if pos is not None:
             found += 1
         await asyncio.sleep(2)          # мягкий пейсинг между поисками
-    return {"checked": checked, "found": found}
+    return {"checked": checked, "found": found, "details": details}

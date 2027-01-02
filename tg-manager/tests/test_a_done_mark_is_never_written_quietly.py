@@ -28,7 +28,8 @@ import os
 import re
 
 import pytest
-from tests.worker_source import worker_paths
+
+from tests.worker_source import worker_paths, worker_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC = os.path.join(ROOT, "services", "op_worker.py")
@@ -40,8 +41,7 @@ _WRITER_BODIES = ("_journal_write", "_journal_writemany", "_journal_done")
 
 
 def _src() -> str:
-    with open(SRC, encoding="utf-8") as f:
-        return f.read()
+    return worker_source()  # ядро и драйверы (R7)
 
 
 def quiet_journal_writes(src: str) -> list[tuple[int, str]]:
@@ -215,6 +215,13 @@ _TREE_SKIP_DIRS = {"tests", "__pycache__", ".git", "node_modules", "venv",
                    ".venv", "migrations"}
 
 
+# Проверочные скрипты выпуска поднимают СВОЮ одноразовую базу и насыпают в неё
+# заготовки строк журнала, чтобы проверить разбор/выгрузку. Это не путь
+# продукта: в Telegram они не ходят, повторять им нечего, а их записи не видит
+# ни один прогон операции. Форма имени закрытая, чтобы под неё нельзя было
+# завести настоящего писателя.
+
+
 def _modules_writing_the_journal() -> set[str]:
     out = set()
     for base, dirs, files in os.walk(ROOT):
@@ -225,7 +232,9 @@ def _modules_writing_the_journal() -> set[str]:
             path = os.path.join(base, f)
             rel = os.path.relpath(path, ROOT)
             # Репетиционные check-скрипты пишут журнал в ЛОКАЛЬНУЮ базу
-            # репетиции — это не отметка продукта и не путь повтора.
+            # репетиции — это не отметка продукта и не путь повтора. Правило
+            # канонной ветки шире прежнего `check_*_evidence.py` и покрывает
+            # его целиком, поэтому отдельного регулярного выражения больше нет.
             if rel.startswith(os.path.join("deploy", "scripts", "check_")):
                 continue
             with open(path, encoding="utf-8") as fh:
@@ -239,6 +248,11 @@ def _modules_writing_the_journal() -> set[str]:
 # asyncpg (исключение не гасится, прогон падает, а не продолжает как ни в чём
 # не бывало), и повтор цели защищён иначе. Каждая строка — с причиной.
 _OWN_JOURNAL = {
+    # Прямые приглашения: строка на человека, громко через
+    # op_worker._journal_write; дверь от второй отправки — собственный журнал
+    # direct_invite_events: запись dispatch делается до запроса.
+    os.path.join("services", "direct_invite", "operation.py"):
+        "строка на человека, громкий писатель; дверь — direct_invite_events",
     # Импорт истории Direct: отметка пишется В ТОЙ ЖЕ транзакции, что и сами
     # импортированные сообщения, — либо есть обе, либо нет ни одной. Внешнего
     # действия (отправки) у импорта нет вовсе.
@@ -248,11 +262,46 @@ _OWN_JOURNAL = {
     # а повторную доставку держит долговечный request_id в самом Direct.
     os.path.join("services", "instagram_campaign.py"):
         "сбой записи валит запуск; дубль держит request_id Direct",
-    # Вердикт здоровья: отметка и счётчик пишутся В ТОЙ ЖЕ CTE, что и сохранение
-    # вердикта аккаунта. Сбой валит `persist` (не `_safe_execute`), и частичной
-    # записи «цель взята без вердикта» не бывает.
+    # Вердикт здоровья аккаунта: отметка журнала — CTE ВНУТРИ того же запроса,
+    # что пишет сам вердикт, и идёт голым pool.fetchrow. Либо есть и вердикт, и
+    # отметка, либо прогон падает; молча потеряться отметке негде. Внешнего
+    # действия в Telegram шаг не делает — он только читает состояние аккаунта.
     os.path.join("services", "account_health_verdict.py"):
         "отметка в одной CTE с вердиктом аккаунта; сбой валит persist",
+    # Рассылка ботом: строки по подписчикам — отчёт для карточки и отчёта о
+    # сбоях. Дверь от второй отправки — broadcast_delivery_log (пишется после
+    # каждой доставки, громко), а у run_broadcast нет повтора по целям журнала.
+    os.path.join("services", "broadcaster.py"):
+        "журнал — отчёт; дубль держит broadcast_delivery_log, повтора по целям нет",
+    # Ход прогрева в чатах (S1): одна строка на ход, громко через
+    # op_worker._journal_write. Повтора у хода нет (max_retries 0), поэтому
+    # журнал не служит дверью от второй реплики.
+    os.path.join("services", "chat_warmup_turn.py"):
+        "строка на ход, громкий писатель; повтора у хода нет",
+    # День активности в своих ресурсах (S1): строка на действие, громко через
+    # op_worker._journal_write; повтора у дня нет (max_retries 0).
+    os.path.join("services", "activity_turn.py"):
+        "строка на действие, громкий писатель; повтора у дня нет",
+    # Доставки сетки контента (S1): строка на доставку, громко через
+    # op_worker._journal_write; дверь от второй публикации — статус в
+    # mesh_queue, повтора у операции нет.
+    # Автопостинг в отложенные (S1): строка на канал, громко через
+    # op_worker._journal_write; дверь от второго поста — слот в
+    # channel_scheduled_posts, занятый до отправки.
+    os.path.join("services", "scheduled_fill.py"):
+        "строка на канал, громкий писатель; дверь — channel_scheduled_posts",
+    os.path.join("services", "content_mesh_turn.py"):
+        "строка на доставку, громкий писатель; дверь — mesh_queue",
+    # Посты фермы (S1): строка на пост ресурса из такта farm_tend, громко
+    # через op_worker._journal_write; дверь от второго поста — слот в
+    # farm_post_log, занятый до отправки.
+    os.path.join("services", "resource_farm_ops.py"):
+        "строка на пост ресурса, громкий писатель; дверь — farm_post_log",
+    # Рассылка в ЛС: строка на получателя для карточки операции, громко через
+    # op_worker._journal_write. Дверь от второй ЛС — предзапись в
+    # dm_campaign_log до отправки, журнал операции её не заменяет.
+    os.path.join("services", "dm_engine.py"):
+        "строка на получателя, громкий писатель; дверь — dm_campaign_log",
 }
 
 

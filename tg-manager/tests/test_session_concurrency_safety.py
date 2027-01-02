@@ -14,9 +14,9 @@ import asyncio
 import os
 
 import pytest
-
 import services.op_worker as ow
-from tests.worker_source import worker_source
+
+from tests.worker_source import worker_file_of, worker_paths, worker_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -208,7 +208,7 @@ def test_unconditional_mark_is_gone_for_good():
     assert not hasattr(ow, "mark_accounts_in_use"), (
         "mark_accounts_in_use воскрешён — это безусловный захват без арбитража"
     )
-    for rel in ("services/op_worker.py", "bot/handlers/strike.py"):
+    for rel in (*worker_paths(), "bot/handlers/strike.py"):  # ядро и драйверы (R7)
         src = open(os.path.join(ROOT, rel), encoding="utf-8").read()
         calls = [ln for ln in src.split("\n")
                  if "mark_accounts_in_use(" in ln and not ln.strip().startswith("#")]
@@ -239,10 +239,9 @@ def _calls(body: str, needle: str) -> list[str]:
 
 def test_every_executor_claim_is_refusable():
     """Исполнители, берущие флот, обязаны УМЕТЬ ОТКАЗАТЬ, а не помечать вслепую."""
-    path = os.path.join(ROOT, "services", "op_worker.py")
     for fn in ("_exec_bulk_create_channels_multi", "_exec_bot_factory_multi",
                "_exec_bulk_chan_exec"):
-        body = _func_source(path, fn)
+        body = _func_source(os.path.join(ROOT, worker_file_of(fn)), fn)
         assert _calls(body, "try_claim_accounts("), f"{fn}: захват без арбитража"
         assert "claimed_ids" in body, f"{fn}: не сузился до захваченных аккаунтов"
         assert _calls(body, "release_accounts(claimed_ids)"), (
@@ -269,8 +268,7 @@ def test_every_direct_session_executor_claims():
     Новый исполнитель не должен уметь повторить это молча.
     """
     import ast
-    path = os.path.join(ROOT, "services", "op_worker.py")
-    src = open(path, encoding="utf-8").read()
+    src = worker_source()  # ядро и драйверы (R7)
     tree = ast.parse(src)
     lines = src.split("\n")
     claim_markers = ("try_claim_account", "_claim_available_accounts",
@@ -343,8 +341,7 @@ def test_all_session_executors_claim_no_exceptions():
     так 14 дыр пережили первую волну правок.
     """
     import ast
-    path = os.path.join(ROOT, "services", "op_worker.py")
-    src = open(path, encoding="utf-8").read()
+    src = worker_source()  # ядро и драйверы (R7)
     tree = ast.parse(src)
     lines = src.split("\n")
     claim_markers = ("try_claim_account", "try_claim_accounts",

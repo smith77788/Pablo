@@ -39,7 +39,7 @@ async function nrLoad(more) {
     : 'Нет рабочих аккаунтов — поиск и присутствие им не на чем делать');
   const page = NR.data.page || null;
   box.innerHTML = rows.length
-    ? rows.map(_nrRow).join('') + UI.more({
+    ? rows.map((...a) => _nrRow(...a)).join('') + UI.more({
         shown: rows.length, total: page ? page.total : null,
         maybeMore: !!(page && page.has_more), fn: 'nrMore',
         allLabel: 'Показаны все ниши'})
@@ -207,7 +207,7 @@ async function nrOpenAssets(id, status) {
   NR.assetOffset = items.length;
   NR.assetItems = items.slice();
   _nrApplyPresencePrefs();
-  box.innerHTML = items.length ? _nrCopyBtn() + items.map(_nrAssetRow).join('') + _nrMoreBtn(d)
+  box.innerHTML = items.length ? _nrCopyBtn() + items.map((...a) => _nrAssetRow(...a)).join('') + _nrMoreBtn(d)
     : empty('📋', NR.status ? 'В этом срезе пусто' : 'Каталог пуст', 'Запустите поиск — агент наберёт чаты и каналы ниши.', {label: '🔭 Искать', fn: 'nrScan(' + esc(cid) + ', null)'});
 }
 
@@ -245,7 +245,7 @@ async function nrMoreAssets(btn) {
     const items = d.items || [];
     NR.assetOffset = (Number(NR.assetOffset) || 0) + items.length;
     NR.assetItems = (NR.assetItems || []).concat(items);
-    if (btn) btn.outerHTML = items.map(_nrAssetRow).join('') + _nrMoreBtn(d);
+    if (btn) btn.outerHTML = items.map((...a) => _nrAssetRow(...a)).join('') + _nrMoreBtn(d);
   } catch (e) {
     if (btn) btn.disabled = false;
     toast('⚠️ ' + errRu(e, 'Не удалось загрузить'));
@@ -331,14 +331,16 @@ async function nrPresence() {
   const limit = Number(document.getElementById('nrLimit').value) || 12;
   const accs = Number(document.getElementById('nrAccCount').value) || 3;
   const names = {join: 'вступление', comment: 'комментарии', reaction: 'реакции'};
-  if (!await askConfirm(`Запустить присутствие в нише?\n\nЧто делаем: ${actions.map(a => names[a]).join(', ')}.\n`
-      + `Аккаунтов: ${accs}, действий за проход: не больше ${limit}.\n\n`
-      + 'Действия идут от ваших аккаунтов в ЧУЖИХ чатах, с паузами. Ход и остановка — в «Операциях».')) return;
-  _nrSavePresencePrefs(actions, limit, accs);
+  const question = `Запустить присутствие в нише?\n\nЧто делаем: ${actions.map(a => names[a]).join(', ')}.\n`
+      + 'Действия идут от ваших аккаунтов в ЧУЖИХ чатах, с паузами. Ход и остановка — в «Операциях».';
   const btn = document.getElementById('nrPresenceBtn');
   btn.disabled = true;
   try {
-    const d = await api(`/api/miniapp/niche/campaign/${Number(id)}/presence`, {method: 'POST', body: JSON.stringify({actions, limit, acc_count: accs})});
+    const d = await launchWithPreview(`/api/miniapp/niche/campaign/${Number(id)}/presence`,
+      {method: 'POST', body: JSON.stringify({actions, limit, acc_count: accs})}, question);
+    if (!d) return;
+    // Выбор запоминаем только запущенный: отменённый запуск ничего не меняет.
+    _nrSavePresencePrefs(actions, limit, accs);
     tg.HapticFeedback?.notificationOccurred('success');
     toast(`🤝 Запущено: до ${_nrNum(d.targets)} ресурсов за проход`);
   } catch (e) {

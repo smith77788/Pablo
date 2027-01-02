@@ -146,33 +146,39 @@ def _risk_pool():
                    "first_name": None, "phone": None}])
 
 
-def test_ban_risk_warning_frees_the_window_after_a_lost_send(_critical_risk):
+def test_critical_ban_risk_rests_the_account_itself(_critical_risk):
+    """Критический риск: аккаунт сам уходит на отдых, совета «остановите
+    вручную» больше нет (решение владельца 23.12.2026). Отдых — это и есть
+    защита на те сутки, за которые аккаунт успевает получить бан."""
     pool = _risk_pool()
-    bot = _Bot(_TEMPORARY)
+    rests = []
+    _orig = pool.execute
+
+    async def _execute(q, *a):
+        if "cooldown_until" in q:
+            rests.append(a)
+        return await _orig(q, *a)
+    pool.execute = _execute
+    bot = _Bot()
     asyncio.run(account_monitor._check_ban_risk(pool, bot))
-    assert bot.calls >= 1, "подготовка: отправка не вызывалась"
-    assert pool.forgotten, (
-        "предупреждение о риске бана потеряно на сутки — ровно те сутки, за "
-        "которые аккаунт успевает получить бан")
-    assert pool.forgotten[0][1] == "ban_risk:3", pool.forgotten
+    assert rests and rests[0][:2] == (3, 7), "отдых аккаунту не поставлен"
+    assert rests[0][2] == account_monitor._BAN_RISK_REST_HOURS
 
 
-def test_ban_risk_warning_is_retried_on_the_next_cycle(_critical_risk):
-    pool = _risk_pool()
-    asyncio.run(account_monitor._check_ban_risk(pool, _Bot(_TEMPORARY)))
-    bot2 = _Bot()
-    asyncio.run(account_monitor._check_ban_risk(pool, bot2))
-    assert bot2.calls == 1, "следующий круг монитора так и не попробовал снова"
-
-
-def test_ban_risk_warning_is_not_repeated_after_delivery(_critical_risk):
+def test_ban_risk_note_goes_to_the_feed_not_to_telegram(_critical_risk):
     pool = _risk_pool()
     bot = _Bot()
     asyncio.run(account_monitor._check_ban_risk(pool, bot))
-    assert bot.calls == 1 and not pool.forgotten
-    bot2 = _Bot()
-    asyncio.run(account_monitor._check_ban_risk(pool, bot2))
-    assert bot2.calls == 0, "владельца завалило повтором того же алерта"
+    assert bot.calls == 0, "об отдыхе, который снимется сам, написали в Telegram"
+
+
+def test_ban_risk_rest_is_not_repeated_within_the_window(_critical_risk):
+    pool = _risk_pool()
+    asyncio.run(account_monitor._check_ban_risk(pool, _Bot()))
+    assert (7, "ban_risk:3") in pool.taken
+    taken_before = set(pool.taken)
+    asyncio.run(account_monitor._check_ban_risk(pool, _Bot()))
+    assert pool.taken == taken_before and not pool.forgotten
 
 
 def test_ban_risk_warning_keeps_the_window_on_a_blocked_bot(_critical_risk):

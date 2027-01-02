@@ -104,13 +104,16 @@ async function openNetworkBuilder(projectId) {
   }
 }
 
-async function loadCrosspost() {
+async function loadCrosspost(more) {
   const el = document.getElementById('crosspostList');
   if (!el) return;
+  if (!more) { CROSSPOST_ROWS = []; CROSSPOST_TOTAL = 0; }
   try {
-    const d = await api('/api/miniapp/crosspost/links?limit=' + CROSSPOST_LIMIT);
-    const links = listOf(d,'links');
-    const cpTotal = totalOf(d, links);
+    const d = await api('/api/miniapp/crosspost/links?limit=100&offset=' + CROSSPOST_ROWS.length);
+    CROSSPOST_ROWS = CROSSPOST_ROWS.concat(listOf(d,'links'));
+    const links = CROSSPOST_ROWS;
+    CROSSPOST_TOTAL = Number(totalOf(d, links));
+    const cpTotal = CROSSPOST_TOTAL;
     if (!links.length) { el.innerHTML = '<div style="font-size:var(--fs-sm);color:var(--hint)">Правил нет. Добавьте ребро «кросспостинг» в связку и разверните её.</div>'; return; }
     el.innerHTML = moreBtn(links.length, cpTotal, 'crosspostShowAll()')
       + links.map(l=>`<div class="row">
@@ -126,13 +129,14 @@ async function loadCrosspost() {
 }
 
 function crosspostShowAll() {
-  CROSSPOST_LIMIT = 500;
-  loadCrosspost();
+  loadCrosspost(true);
 }
 
 async function runCrosspost() {
   try {
-    const r = await api('/api/miniapp/crosspost/run', {method:'POST', body:'{}'});
+    const r = await launchWithPreview('/api/miniapp/crosspost/run', {method:'POST', body:'{}'},
+      'Запустить кросспостинг по всем включённым правилам? Посты уйдут в каналы.');
+    if (!r) return;
     toast('🔁 Кросспостинг запущен'+(r.op_id?` · операция #${r.op_id}`:''));
   } catch(e) {
     toast('⚠️ '+errRu(e,'Ошибка'));
@@ -452,7 +456,7 @@ async function selectNetwork(netId) {
 function renderProjectTopologyHistory(entries) {
   const rows = Array.isArray(entries) ? entries : [];
   txt('netTopologyHistoryEntries', rows.length ? rows.map(event => {
-    const time = event.occurred_at ? new Date(event.occurred_at).toLocaleString('ru-RU') : '';
+    const time = event.occurred_at ? dt(event.occurred_at) : '';
     const checkLink = /^[1-9]\d*$/.test(event.operation_id)
       ? `<button type="button" class="btn btn-s" data-operation-id="${esc(event.operation_id)}"
                  onclick="openOpDetail(this.dataset.operationId)">Открыть проверку</button>` : '';
@@ -1281,9 +1285,24 @@ async function deleteWorkflow(wfId, _el) {
   } catch(e) { toast('⚠️ ' + errRu(e,'Ошибка')); }
 }
 
-function openWfBotsModal() {
+async function openWfBotsModal() {
   if (!_currentWfId) return;
-  if (!BOTS.length) { toast('❗ Сначала загрузите боты'); return; }
+  // Раньше тут стояло «Сначала загрузите боты» — совет, которому с этого
+  // экрана последовать нельзя. И вторая половина беды: поиск в окне идёт ПО
+  // ЗАГРУЖЕННЫМ, а список ботов приходит страницей по 500, то есть бот за
+  // потолком страницы для сценария не существовал вовсе и «Ничего не
+  // найдено» было неправдой. Грузим сами и берём весь список (потолок ручки
+  // 5000).
+  if (!BOTS.length || BOTS_TOTAL > BOTS.length) {
+    try {
+      const d = await api('/api/miniapp/bots?limit=' + BOT_PICK_LIMIT);
+      BOTS = listOf(d, 'bots');
+      BOTS_TOTAL = Number(totalOf(d, BOTS));
+    } catch (e) {
+      toast('⚠️ ' + errRu(e, 'Список ботов не загрузился'));
+      if (!BOTS.length) return;
+    }
+  }
   _wfBotsPick = new Set(_wfBotIds);
   document.getElementById('wfBotsFilter').value = '';
   document.getElementById('wfBotsErr').style.display = 'none';
@@ -1298,7 +1317,7 @@ function _wfBotsRender() {
     const id = Number(b.bot_id);
     const name = b.username ? '@' + b.username : (b.first_name || 'Бот #' + id);
     return `<label class="chk-row" style="display:flex;gap:8px;align-items:center;padding:6px 2px;cursor:pointer"><input type="checkbox" ${_wfBotsPick.has(id) ? 'checked' : ''} onchange="_wfBotsToggle(${id}, this.checked)"> <span>${esc(name)}</span>${b.is_active === false ? '<span class="hint">· отключён</span>' : ''}</label>`;
-  }).join('') || '<div class="hint">Ничего не найдено</div>');
+  }).join('') || '<div class="hint">Ничего не найдено среди ' + num(BOTS.length) + '</div>');
   document.getElementById('wfBotsCount').textContent = _wfBotsPick.size ? 'Отмечено ботов: ' + _wfBotsPick.size : 'Не отмечено — сценарий будет на всех ваших ботах';
 }
 
@@ -1553,7 +1572,8 @@ async function loadAudSegment(limit) {
   txt('audsegBody','<div class="spin-wrap"><div class="spin"></div></div>');
   try {
     const d = await api('/api/miniapp/audience_analytics/segment?key='
-      + encodeURIComponent(_AUDSEG.key) + '&limit=' + cap);
+      + encodeURIComponent(_AUDSEG.key) + '&limit=' + cap
+      + (_AUDSEG.bot ? '&bot_id=' + Number(_AUDSEG.bot) : ''));
     _AUDSEG_ROWS = d.items||[];
     _AUDSEG_TOTAL = Number(d.total||_AUDSEG_ROWS.length);
     if (!_AUDSEG_ROWS.length) {
@@ -1566,7 +1586,7 @@ async function loadAudSegment(limit) {
     if (_AUDSEG_TOTAL > _AUDSEG_ROWS.length) {
       note += cap < 500
         ? `<button class="btn btn-s" style="width:100%;margin:0 0 8px" onclick="loadAudSegment(500)">⬇️ Догрузить до 500</button>`
-        : `<div class="lst-more-note">Больше 500 человек за раз экран не отдаёт. Сузьте сегмент по боту или берите номера рассылкой по сегменту.</div>`;
+        : `<div class="lst-more-note">Больше 500 человек за раз экран не отдаёт. ${_AUDSEG.bot ? 'Это уже срез одного бота — берите номера рассылкой по сегменту.' : 'Сузьте сегмент по боту (раздел «Аудитория бота») или берите номера рассылкой по сегменту.'}</div>`;
     }
     txt('audsegBody', note +
       `<div class="lst">` + _AUDSEG_ROWS.map(r=>{
@@ -1589,4 +1609,21 @@ function audSegCopyIds() {
     ? ' из ' + _AUDSEG_TOTAL + ' — остальные не загружены' : '';
   copyToClipboard(_AUDSEG_ROWS.map(r=>String(r.user_id)).join('\n'),
     '📋 Скопировано номеров: ' + _AUDSEG_ROWS.length + partial);
+}
+
+// Тот же экран, но срезом ОДНОГО бота: аудитория бота показывала «Спящие ·
+// 1 240» и на этом заканчивалась, хотя ручка умела считать по боту с самого
+// начала. Экран сегмента сам советовал «сузьте сегмент по боту» — двери к
+// этому не было.
+function openAudSegmentForBot(key, name, botId, botName) {
+  if (!key) return;
+  _audSegOpen(String(key), String(name || ''), Number(botId) || 0,
+              String(botName || ''));
+}
+
+function _audSegOpen(key, name, botId, botName) {
+  push('s-audseg');
+  txt('audseg-title', name + (botId && botName ? ' · ' + botName : ''));
+  _AUDSEG = {key: key, name: name, bot: botId || 0, botName: botName || ''};
+  loadAudSegment(100);
 }

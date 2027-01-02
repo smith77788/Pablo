@@ -284,8 +284,11 @@ async def check_and_arm(pool, owner_id: int, *, bot=None) -> dict:
         try:
             from database import db as _db
             # Уровень «нужно действие»: волна банов не ждёт утра.
+            # Замедление включилось и снимется само — только лента. В Telegram
+            # идёт лишь случай, когда замедление не записалось.
             if not await _db.notify_if_enabled(pool, bot, owner_id, "restriction",
-                                               _text, dedup_key=f"anti_storm:{bool(armed)}"):
+                                               _text, dedup_key=f"anti_storm:{bool(armed)}",
+                                               miniapp_feed_only=bool(armed)):
                 raise RuntimeError("не доставлено")
         except Exception:
             log.warning("anti_storm: не удалось предупредить владельца owner=%s",

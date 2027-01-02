@@ -126,4 +126,5 @@ def test_the_marks_match_what_the_executors_write():
 
     src = worker_source()
     for action, mark in op_worker._ACCOUNT_TARGET_OK_MARK.items():
-        assert f"\"VALUES($1,$2,$3,'ok','{mark}',$4)\"" in src, (action, mark)
+        # R3: исполнитель пишет и код итога, пятым параметром.
+        assert f"\"VALUES($1,$2,$3,'ok','{mark}',$4,$5)\"" in src, (action, mark)

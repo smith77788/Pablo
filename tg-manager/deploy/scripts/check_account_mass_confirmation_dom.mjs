@@ -6,9 +6,10 @@ import {execFileSync} from 'node:child_process';
 import {LAUNCH,chromiumOf} from './_chrome.mjs';
 
 const widthOnly=Number(process.argv[2]);
+const full=process.env.INFRAGRAM_TEST_FULL_HTML==='1';
 const output=fs.mkdtempSync(path.join(os.tmpdir(),'infragram-accounts-list-'));
 const account=(id, first_name)=>({id,first_name,is_active:true,acc_status:'active',trust_score:85});
-const list=(accounts,total=accounts.length,has_more=false)=>({accounts,stats:{total:100,by_stage:{}},page:{filtered_total:total,has_more}});
+const list=(accounts,total=accounts.length,has_more=false)=>({accounts,stats:{total:100,by_stage:{}},page:{offset:0,limit:100,filtered_total:total,has_more}});
 let browser;
 try {
   execFileSync(process.env.PYTHON||'python3',['-c',
@@ -24,6 +25,10 @@ try {
       const request=route.request(), url=new URL(request.url()), p=url.pathname;
       if(url.hostname!=='acc-list.test')return route.abort();
       if(p.endsWith('/telegram-web-app.js'))return route.fulfill({contentType:'application/javascript',body:''});
+      if(p==='/api/miniapp/organism/pulse')return route.fulfill({json:{suggestions:[
+        {id:'review-dead',severity:'opportunity',title:'Проверка статуса',why:'Синтетический сценарий',action:{kind:'purge_dead'}},
+        {id:'retention',severity:'info',title:'Проверка удержания',why:'Контрольный сценарий',action:{kind:'retention'}},
+      ]}});
       if(p==='/api/miniapp/auth')return route.fulfill({json:{token:'stub',user_id:1}});
       if(p==='/api/miniapp/accounts/mass'&&request.method()==='POST'){
         writes.push(request.postDataJSON());
@@ -34,8 +39,9 @@ try {
         return route.fulfill({json:{...list([account(1,'Первый аккаунт'),account(2,'Второй аккаунт')]),resource_menu:true}});
       }
       if(p.startsWith('/api/'))return route.fulfill({json:{ok:true,items:[],total:0}});
-      const file=path.resolve(output,p.replace(/^\/miniapp\//,'')||'index.html');
-      if(!file.startsWith(output+path.sep)||!fs.existsSync(file))return route.fulfill({status:404});
+      const root=full?path.resolve('mini_app'):output;
+      const file=path.resolve(root,p.replace(/^\/miniapp\//,'')||'index.html');
+      if(!file.startsWith(root+path.sep)||!fs.existsSync(file))return route.fulfill({status:404});
       const types={'.html':'text/html','.js':'application/javascript','.css':'text/css'};
       return route.fulfill({path:file,contentType:types[path.extname(file)]});
     });
@@ -54,6 +60,11 @@ try {
     },color);
     await page.goto('http://acc-list.test/miniapp/');
     await page.addStyleTag({content:'*,*::before,*::after{animation:none!important;transition:none!important}'});
+    await page.evaluate(()=>loadOrganismPulse());
+    const pulse=page.locator('#organismPulse');
+    await pulse.locator('button').filter({hasText:/Проверить проблемные аккаунты/}).waitFor({state:'attached'});
+    await pulse.locator('button').filter({hasText:/Удержание приглашённых/}).waitFor({state:'attached'});
+    assert.equal(writes.length,0,'rendering guidance mutated accounts');
     await page.evaluate(()=>goTab('accounts'));
     const rows=page.locator('#accList');
     const openActions=page.getByRole('button',{name:'Действия с выбранными',exact:true});
@@ -91,6 +102,11 @@ try {
     });
     await page.locator('#accSelWholeLink').click();
     await openActions.click();
+    assert.equal(await page.getByText('Удалить аккаунты из Infragram',{exact:true}).count(),0);
+    assert.equal(await page.locator('#purgeDeadBtn').count(),0);
+    await page.evaluate(()=>runAccMass('delete'));
+    assert.equal(await page.evaluate(()=>window.confirmations.length),0);
+    assert.equal(writes.length,0,'whole-filter delete sent a mutation');
     await checkAction.click();
     await page.waitForFunction(()=>window.confirmations.length===1);
     await page.evaluate(()=>{ACC_FILTERED_TOTAL=FLEET_MASS_CAP+4;});

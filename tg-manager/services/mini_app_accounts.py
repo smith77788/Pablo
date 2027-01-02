@@ -52,12 +52,152 @@ _TWOFA_KNOWN_ACTION = "twofa_known"
 _TWOFA_KNOWN_MAX_LEN = 256
 
 
+def _console_error_ru(exc: BaseException) -> str:
+    """Отказ консоли аккаунта — по-русски, словами уже существующего разбора.
+
+    Семь обработчиков консоли отвечали владельцу `f"Ошибка: {str(exc)[:140]}"`,
+    то есть сырым текстом telethon: «The key is not registered in the system»,
+    «A wait of 45 seconds is required», «Could not find the input entity».
+    Владелец английского не читает, а главное — каждая из этих фраз означает
+    РАЗНОЕ действие: переавторизовать аккаунт, подождать, начать диалог из
+    общего чата. Разбор этих форм в продукте уже есть
+    (`account_console.classify_error`) и ровно эти случаи и называет; здесь он
+    просто не звался, хотя ошибки прилетают из той же консоли.
+
+    Фраза о неизвестной ошибке у разбора своя, и в ней остаётся хвост
+    исходного текста — он нужен в поддержке; владельцу он не мешает, потому
+    что остальное предложение русское.
+    """
+    try:
+        from services.account_console import classify_error
+        return classify_error(str(exc))[1]
+    except Exception:  # разбор — удобство, а не обязанность
+        return "⚠️ Ошибка аккаунта — проверьте сессию и прокси"
+
+
+def _norm_tag(raw) -> str:
+    """Тег: без решётки и крайних пробелов, нижний регистр, до 32 символов."""
+    t = str(raw or "").strip().lstrip("#").strip().lower()
+    t = re.sub(r"\s+", " ", t)
+    return t[:32]
+
+
+def _accounts_where(uid: int, flt: str, stage: str, q: str, admin: bool = False,
+                    acc_pool: str = "", geo: str = "", tag: str = "") -> tuple[str, list]:
+    """Собрать WHERE + args для списка аккаунтов из фильтра здоровья, CRM-статуса
+    и поиска. Возвращает (sql_where, args). Серверная фильтрация снимает
+    100-лимит клиента: срез считается по ВСЕЙ таблице, не по загруженной странице.
+    admin=True — межтенантный просмотр (все аккаунты платформы, без owner-скоупа).
+
+    На уровне модуля, а не внутри setup_routes: тот же срез берёт общий выбор
+    целей (services/target_sets.py), чтобы «весь срез» у списка аккаунтов и у
+    любого массового запуска значил одно и то же."""
+    from services.mini_app_api import (
+        _FLOODED_SQL, _FOREIGN_SQL, _LOW_TRUST_SQL, _NO2FA_SQL, ACCOUNT_STAGES, ACTIVE_ACC_SQL,
+    )
+    if admin:
+        clauses = ["TRUE"]
+        args: list = []
+    else:
+        clauses = ["owner_id=$1"]
+        args = [uid]
+    if flt == "active":
+        # Честный «активный» = тот, кого реально возьмёт операция. Список и
+        # счётчик обязаны показывать ОДИН набор: клик по чипу «Активные N»
+        # открывает ровно тех, кого обещал счётчик, и масс-операция по этому
+        # срезу идёт ровно по ним. Условие — общее (ACTIVE_ACC_SQL).
+        clauses.append(ACTIVE_ACC_SQL)
+    elif flt == "cooldown":
+        clauses.append("cooldown_until IS NOT NULL AND cooldown_until > now()")
+    elif flt == "banned":
+        clauses.append("COALESCE(acc_status,'ok') = 'banned'")
+    elif flt == "spamblock":
+        clauses.append("COALESCE(acc_status,'ok') = 'spamblock'")
+    elif flt == "proxy_down":
+        # Аккаунты, простаивающие ИЗ-ЗА ПРОКСИ, а не по своей вине: сами они
+        # целы, но каждая их операция падает по сети. Без этого среза мёртвый
+        # прокси нельзя было ни увидеть списком, ни починить оптом.
+        # Строго is_alive=FALSE: непроверенный прокси (NULL) — не мёртвый.
+        # Текст условия совпадает с _PROXY_DOWN_SQL, которым считает плитку
+        # экран «Здоровье»; здесь он выписан, потому что его сторожит
+        # tests/test_fleet_proxy_visibility.py.
+        clauses.append(
+            "proxy_id IS NOT NULL AND EXISTS ("
+            "SELECT 1 FROM user_proxies p WHERE p.id = tg_accounts.proxy_id "
+            "AND p.is_alive IS FALSE)")
+    elif flt == "attention":
+        # Ровно то, что считает значок вкладки «Аккаунты»: условие берём
+        # ИЗ НЕГО, а не переписываем рядом — иначе значок и список начнут
+        # расходиться, и число на вкладке станет необъяснимым.
+        from services.mini_app_badges import ACCOUNTS_ATTENTION_SQL
+        clauses.append(ACCOUNTS_ATTENTION_SQL)
+    elif flt == "low_trust":
+        # Тот же порог, что у плитки «Низкий траст» на экране «Здоровье».
+        clauses.append(_LOW_TRUST_SQL)
+    elif flt == "flooded":
+        # Ловили флуд-ожидание за 7 дней — плитка «Флуд 7д» на «Здоровье».
+        clauses.append(_FLOODED_SQL)
+    elif flt == "foreign":
+        # Чужие сеансы — плитка «Чужие сеансы» на «Здоровье».
+        clauses.append(_FOREIGN_SQL)
+    elif flt == "no2fa":
+        # Без пароля 2FA — плитка «Без 2FA» на «Здоровье».
+        clauses.append(_NO2FA_SQL)
+    elif flt == "dead":
+        # Невоскрешаемые: забанен / удалён-деактивирован / сессия отозвана.
+        # Именно их массово удаляют «в один тап». Конфликт двух IP (cooldown)
+        # СЮДА не входит — он лечится перезаливом, а не удалением.
+        clauses.append("COALESCE(acc_status,'ok') IN ('banned','deactivated','session_expired')")
+    if stage in ACCOUNT_STAGES:
+        args.append(stage)
+        if stage == "new":
+            # «Новый» в разбивке включает аккаунты без проставленной стадии
+            # (stage IS NULL трактуется как 'new'). Фильтр обязан показывать
+            # ровно тех, кого считает чип, иначе клик по «Новый N» открыл бы
+            # меньше, чем обещал счётчик.
+            clauses.append(f"(stage = ${len(args)} OR stage IS NULL)")
+        else:
+            clauses.append(f"stage = ${len(args)}")
+    if q:
+        args.append(f"%{q}%")
+        n = len(args)
+        clauses.append(f"(phone ILIKE ${n} OR first_name ILIKE ${n} OR username ILIKE ${n})")
+    # Пул — то, чем владелец делит флот на группы. На экране «Инфраструктура»
+    # он был виден числом («Пул europe — 42 акк») и ничем больше: открыть
+    # эти 42 аккаунта было нечем, среза под пул не существовало.
+    if acc_pool == UNPOOLED:
+        # «Без пула» — отдельный срез: строка «Без пула» на экране пулов
+        # открывала ВЕСЬ флот (пустой пул = нет фильтра).
+        clauses.append("(pool IS NULL OR pool = '')")
+    elif acc_pool:
+        args.append(acc_pool)
+        clauses.append(f"pool = ${len(args)}")
+    # Страна аккаунта = страна его прокси (так же считает geo_router). На
+    # карте присутствия страна была видна столбиком и числом, и ничем
+    # больше: открыть «эти 42 аккаунта в Германии» было нечем.
+    if geo:
+        args.append(geo)
+        clauses.append(
+            "COALESCE((SELECT UPPER(p.geo_country) FROM user_proxies p "
+            "WHERE p.id = tg_accounts.proxy_id), 'UNKNOWN') = ${}".format(len(args)))
+    # Метка (schema_v424): ОДИН источник правды — массив tg_accounts.tags.
+    # Раньше срез читал таблицу account_tags, а дверь выбора аккаунтов для
+    # операций (flood_engine) — массив: метка из приложения для операций не
+    # существовала. Форма `tags @> ARRAY[$n]` берёт тот же индекс, что и
+    # дверь выбора, то есть срез на экране и срез операции — один набор.
+    if tag:
+        args.append(tag)
+        clauses.append(
+            "COALESCE(tg_accounts.tags,'{{}}') @> ARRAY[${}]::text[]".format(len(args)))
+    return " AND ".join(clauses), args
+
+
 def setup_routes(app: web.Application, pool) -> None:
     """Зарегистрировать маршруты аккаунтов на приложении мини-аппа."""
+    from services import owner_reason as _owner_reason
     from services.mini_app_api import (
         _FLOODED_SQL, _FOREIGN_SQL, _LOW_TRUST_SQL, _NO2FA_SQL,
-        ACCOUNT_FILTERS, ACCOUNT_STAGES, ACTIVE_ACC_SQL, _INTERNAL_ERROR,
-        _body_wants_platform_scope, _csv_resp, _err, _geo_code, _get_uid,
+        ACCOUNT_FILTERS, ACCOUNT_STAGES, ACTIVE_ACC_SQL, _body_wants_platform_scope, _csv_resp, _err, _geo_code, _get_uid,
         _json_resp, _obus, _proxy_display_host, _safe_count, _safe_fetch,
         _safe_fetchrow, _safe_fetchval, _text, _wants_platform_scope, log,
         alert_owner_drain, normalize_phone, read_upload, read_upload_text,
@@ -72,113 +212,7 @@ def setup_routes(app: web.Application, pool) -> None:
         # Читаем при каждом вызове: тест подменяет потолок на маленький.
         return MASS_CAP
 
-    def _norm_tag(raw) -> str:
-        """Тег: без решётки и крайних пробелов, нижний регистр, до 32 символов."""
-        t = str(raw or "").strip().lstrip("#").strip().lower()
-        t = re.sub(r"\s+", " ", t)
-        return t[:32]
 
-    def _accounts_where(uid: int, flt: str, stage: str, q: str, admin: bool = False,
-                        acc_pool: str = "", geo: str = "", tag: str = "") -> tuple[str, list]:
-        """Собрать WHERE + args для списка аккаунтов из фильтра здоровья, CRM-статуса
-        и поиска. Возвращает (sql_where, args). Серверная фильтрация снимает
-        100-лимит клиента: срез считается по ВСЕЙ таблице, не по загруженной странице.
-        admin=True — межтенантный просмотр (все аккаунты платформы, без owner-скоупа)."""
-        if admin:
-            clauses = ["TRUE"]
-            args: list = []
-        else:
-            clauses = ["owner_id=$1"]
-            args = [uid]
-        if flt == "active":
-            # Честный «активный» = тот, кого реально возьмёт операция. Список и
-            # счётчик обязаны показывать ОДИН набор: клик по чипу «Активные N»
-            # открывает ровно тех, кого обещал счётчик, и масс-операция по этому
-            # срезу идёт ровно по ним. Условие — общее (ACTIVE_ACC_SQL).
-            clauses.append(ACTIVE_ACC_SQL)
-        elif flt == "cooldown":
-            clauses.append("cooldown_until IS NOT NULL AND cooldown_until > now()")
-        elif flt == "banned":
-            clauses.append("COALESCE(acc_status,'ok') = 'banned'")
-        elif flt == "spamblock":
-            clauses.append("COALESCE(acc_status,'ok') = 'spamblock'")
-        elif flt == "proxy_down":
-            # Аккаунты, простаивающие ИЗ-ЗА ПРОКСИ, а не по своей вине: сами они
-            # целы, но каждая их операция падает по сети. Без этого среза мёртвый
-            # прокси нельзя было ни увидеть списком, ни починить оптом.
-            # Строго is_alive=FALSE: непроверенный прокси (NULL) — не мёртвый.
-            # Текст условия совпадает с _PROXY_DOWN_SQL, которым считает плитку
-            # экран «Здоровье»; здесь он выписан, потому что его сторожит
-            # tests/test_fleet_proxy_visibility.py.
-            clauses.append(
-                "proxy_id IS NOT NULL AND EXISTS ("
-                "SELECT 1 FROM user_proxies p WHERE p.id = tg_accounts.proxy_id "
-                "AND p.is_alive IS FALSE)")
-        elif flt == "attention":
-            # Ровно то, что считает значок вкладки «Аккаунты»: условие берём
-            # ИЗ НЕГО, а не переписываем рядом — иначе значок и список начнут
-            # расходиться, и число на вкладке станет необъяснимым.
-            from services.mini_app_badges import ACCOUNTS_ATTENTION_SQL
-            clauses.append(ACCOUNTS_ATTENTION_SQL)
-        elif flt == "low_trust":
-            # Тот же порог, что у плитки «Низкий траст» на экране «Здоровье».
-            clauses.append(_LOW_TRUST_SQL)
-        elif flt == "flooded":
-            # Ловили флуд-ожидание за 7 дней — плитка «Флуд 7д» на «Здоровье».
-            clauses.append(_FLOODED_SQL)
-        elif flt == "foreign":
-            # Чужие сеансы — плитка «Чужие сеансы» на «Здоровье».
-            clauses.append(_FOREIGN_SQL)
-        elif flt == "no2fa":
-            # Без пароля 2FA — плитка «Без 2FA» на «Здоровье».
-            clauses.append(_NO2FA_SQL)
-        elif flt == "dead":
-            # Невоскрешаемые: забанен / удалён-деактивирован / сессия отозвана.
-            # Именно их массово удаляют «в один тап». Конфликт двух IP (cooldown)
-            # СЮДА не входит — он лечится перезаливом, а не удалением.
-            clauses.append("COALESCE(acc_status,'ok') IN ('banned','deactivated','session_expired')")
-        if stage in ACCOUNT_STAGES:
-            args.append(stage)
-            if stage == "new":
-                # «Новый» в разбивке включает аккаунты без проставленной стадии
-                # (stage IS NULL трактуется как 'new'). Фильтр обязан показывать
-                # ровно тех, кого считает чип, иначе клик по «Новый N» открыл бы
-                # меньше, чем обещал счётчик.
-                clauses.append(f"(stage = ${len(args)} OR stage IS NULL)")
-            else:
-                clauses.append(f"stage = ${len(args)}")
-        if q:
-            args.append(f"%{q}%")
-            n = len(args)
-            clauses.append(f"(phone ILIKE ${n} OR first_name ILIKE ${n} OR username ILIKE ${n})")
-        # Пул — то, чем владелец делит флот на группы. На экране «Инфраструктура»
-        # он был виден числом («Пул europe — 42 акк») и ничем больше: открыть
-        # эти 42 аккаунта было нечем, среза под пул не существовало.
-        if acc_pool == UNPOOLED:
-            # «Без пула» — отдельный срез: строка «Без пула» на экране пулов
-            # открывала ВЕСЬ флот (пустой пул = нет фильтра).
-            clauses.append("(pool IS NULL OR pool = '')")
-        elif acc_pool:
-            args.append(acc_pool)
-            clauses.append(f"pool = ${len(args)}")
-        # Страна аккаунта = страна его прокси (так же считает geo_router). На
-        # карте присутствия страна была видна столбиком и числом, и ничем
-        # больше: открыть «эти 42 аккаунта в Германии» было нечем.
-        if geo:
-            args.append(geo)
-            clauses.append(
-                "COALESCE((SELECT UPPER(p.geo_country) FROM user_proxies p "
-                "WHERE p.id = tg_accounts.proxy_id), 'UNKNOWN') = ${}".format(len(args)))
-        # Метка (schema_v424): ОДИН источник правды — массив tg_accounts.tags.
-        # Раньше срез читал таблицу account_tags, а дверь выбора аккаунтов для
-        # операций (flood_engine) — массив: метка из приложения для операций не
-        # существовала. Форма `tags @> ARRAY[$n]` берёт тот же индекс, что и
-        # дверь выбора, то есть срез на экране и срез операции — один набор.
-        if tag:
-            args.append(tag)
-            clauses.append(
-                "COALESCE(tg_accounts.tags,'{{}}') @> ARRAY[${}]::text[]".format(len(args)))
-        return " AND ".join(clauses), args
 
     def _platform_read_requested(request: web.Request) -> bool:
         return (request.rel_url.query.get("scope") or "").strip().lower() in ("all", "platform")
@@ -477,7 +511,7 @@ def setup_routes(app: web.Application, pool) -> None:
                           ROUND(COALESCE(trust_score, 1.0) * 100) AS trust_score,
                           COALESCE(acc_status, 'ok') AS acc_status,
                           status_reason, cooldown_until, cluster, stage, proxy_id,
-                          COALESCE(foreign_sessions, 0) AS foreign_sessions, pool
+                          COALESCE(foreign_sessions, 0) AS foreign_sessions, project, pool
                    FROM tg_accounts WHERE id=$1 AND (
                         owner_id=$2 OR $3::boolean OR EXISTS (
                             SELECT 1 FROM platform_admin_sessions
@@ -491,7 +525,7 @@ def setup_routes(app: web.Application, pool) -> None:
                           ROUND(COALESCE(trust_score, 1.0) * 100) AS trust_score,
                           COALESCE(acc_status, 'ok') AS acc_status,
                           status_reason, cooldown_until, cluster, stage, proxy_id,
-                          COALESCE(foreign_sessions, 0) AS foreign_sessions, pool
+                          COALESCE(foreign_sessions, 0) AS foreign_sessions, project, pool
                    FROM tg_accounts WHERE id=$1 AND owner_id=$2""", acc_id, uid)
         if not acc:
             if admin and (denial := await _platform_read_denial(uid)) is not None:
@@ -643,10 +677,20 @@ def setup_routes(app: web.Application, pool) -> None:
                                 if srow and srow.get("reset_until") else None),
                 "password_changed": bool(srow and srow.get("password_changed")),
             }
+        # Бот Infragram — бизнес-бот аккаунта (services/account_business_bot):
+        # подключён ли и почему нет (нет Premium, пауза Telegram и т. п.).
+        business_bot = None
+        if not admin:
+            try:
+                from services import account_business_bot as _bb
+                business_bot = _bb.describe(await _bb.get_status(pool, uid, acc_id))
+            except Exception as _e:
+                log.debug("account_detail business_bot acc=%s: %s", acc_id, _e)
         if admin and (denial := await _platform_read_denial(uid)) is not None:
             return denial
         response = _json_resp({
             "account": acc,
+            "business_bot": business_bot,
             "avatar_eligible": not admin and bool(acc.get("tg_user_id")),
             "public_channel_capacity_available": not admin and bool(acc["is_active"]) and project_pilot_enabled(uid),
             "capabilities": caps,
@@ -822,9 +866,9 @@ def setup_routes(app: web.Application, pool) -> None:
             # Отказ по тарифу (operation_bus.PlanRequiredError) — это НЕ сбой:
             # честный 403 с причиной вместо сырого 500 с внутренним текстом.
             return _err(str(exc) or "Требуется подписка", 403)
-        except Exception:
+        except Exception as exc:
             log.exception("accounts_check uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     def _build_profile_params(op: str, body: dict, ids: list) -> tuple:
         """Собрать params для profile_setter. Возвращает (params, label) или (None, error)."""
@@ -908,9 +952,9 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err(str(e), 422)
         except ApprovalError as e:
             return _err(str(e), 409)
-        except Exception:
+        except Exception as exc:
             log.exception("accounts_pool_plan uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def accounts_mass(request: web.Request) -> web.Response:
         """Массовое действие над выбранными аккаунтами.
@@ -967,6 +1011,10 @@ def setup_routes(app: web.Application, pool) -> None:
             if (body.get("geo") or "").strip() and not bgeo:
                 return _err("Неизвестная страна в фильтре", 400)
             btag = _norm_tag(body.get("tag"))
+            # A filter/count cannot identify the rows the owner reviewed.
+            # Refuse even legacy clients before resolving or mutating any row.
+            if op == "delete":
+                return _err("Удаление всего среза недоступно. Отметьте конкретные аккаунты.", 409)
             where, wargs = _accounts_where(uid, flt, stage, qterm, admin=admin,
                                            acc_pool=bpool, geo=bgeo, tag=btag)
             if planned_pool:
@@ -1093,6 +1141,18 @@ def setup_routes(app: web.Application, pool) -> None:
                 changed = int(result.split()[-1])
                 return _json_resp({"ok": True, "count": changed, "stage": target_stage,
                                    "capped": capped})
+            if op == "keep_online":
+                # «Держать в сети» выбранным аккаунтам или всему срезу —
+                # чистое DB-действие, сам держатель — services/keep_online.
+                from services import keep_online as _ko
+                if admin:
+                    return _err("Режим «в сети» ставится только своим аккаунтам", 400)
+                modes = _ko.normalize_modes(body.get("modes"))
+                if modes is None or "modes" not in body:
+                    return _err("Выберите режимы: круглосуточно, днём, вечером или смешанный", 400)
+                changed = await _ko.set_modes(pool, uid, ids, modes)
+                return _json_resp({"ok": True, "count": changed, "selected": n,
+                                   "label": _ko.modes_label(modes), "capped": capped})
             if op == "detach_proxy":
                 # Снять прокси у выбранных аккаунтов — чтобы работать БЕЗ прокси
                 # (прямое соединение). Чистое DB-действие. После этого аккаунт
@@ -1102,8 +1162,13 @@ def setup_routes(app: web.Application, pool) -> None:
                     uid, ids)
                 return _json_resp({"ok": True, "count": n, "capped": capped})
             if op == "delete":
-                # Жёсткое удаление аккаунтов (напр. массово — невоскрешаемые:
-                # фильтр 'dead'). Необратимо. Связанные строки: часть таблиц имеет
+                # Тот же код Infragram, что у удаления одного аккаунта: иначе
+                # массовое удаление обходило стену.
+                gate = await require_owner_pin(request, pool, uid)
+                if gate is not None:
+                    return gate
+                # Жёсткое удаление только явно выбранных аккаунтов.
+                # Необратимо. Связанные строки: часть таблиц имеет
                 # FK ON DELETE CASCADE/SET NULL (trust/health history, flood_log,
                 # gifts и т.п.) и чистится сразу; таблицы БЕЗ FK
                 # (account_status_events/daily_stats/rehab_state) остаются висячими,
@@ -1125,6 +1190,7 @@ def setup_routes(app: web.Application, pool) -> None:
                     await record_manual_action(
                         pool, uid, "accounts_bulk_delete",
                         target=",".join(str(i) for i in ids[:50]))
+                    alert_owner_drain(pool, uid, "account_delete", f"аккаунтов: {deleted}")
                 return _json_resp({"ok": True, "count": deleted, "capped": capped})
             if op == "leave_all":
                 # leave_all_chats — по одному аккаунту, ставим N операций
@@ -1150,9 +1216,9 @@ def setup_routes(app: web.Application, pool) -> None:
             # Отказ по тарифу (operation_bus.PlanRequiredError) — это НЕ сбой:
             # честный 403 с причиной вместо сырого 500 с внутренним текстом.
             return _err(str(exc) or "Требуется подписка", 403)
-        except Exception:
+        except Exception as exc:
             log.exception("accounts_mass uid=%d op=%s", uid, op)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def account_profile(request: web.Request) -> web.Response:
         """Сменить профиль аккаунта: имя/bio | аватар | 2FA (op).
@@ -1256,7 +1322,7 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Аккаунт не ответил за 45с — проверьте прокси/сессию", 400)
         except Exception as exc:
             log.exception("account_profile inline uid=%d acc=%d op=%s", uid, acc_id, op)
-            return _err(f"Ошибка: {str(exc)[:140]}", 400)
+            return _err(_console_error_ru(exc), 400)
 
     async def account_login_code(request: web.Request) -> web.Response:
         """Получить последний код входа Telegram для аккаунта (инлайн, из чата 777000).
@@ -1346,6 +1412,73 @@ def setup_routes(app: web.Application, pool) -> None:
         except Exception:
             log.exception("account_check_restriction uid=%d acc=%d", uid, acc_id)
             return _err("Ошибка проверки аккаунта", 400)
+
+    async def account_business_bot_connect(request: web.Request) -> web.Response:
+        """«Подключить ещё раз»: бот Infragram бизнес-ботом этого аккаунта.
+
+        Подключение ставится само при добавлении аккаунта; кнопка нужна, когда
+        оно не прошло (купили Premium, включили бизнес-режим бота, кончилась
+        пауза Telegram). Операция в общей очереди, итог — в карточке и журнале."""
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            acc_id = int(request.match_info["acc_id"])
+        except (KeyError, ValueError):
+            return _err("Неверный идентификатор аккаунта", 400)
+        if not 0 < acc_id <= 2147483647:
+            return _err("Неверный идентификатор аккаунта", 400)
+        acc = await _safe_fetchrow(pool,
+            "SELECT id FROM tg_accounts WHERE id=$1 AND owner_id=$2 AND is_active=TRUE",
+            acc_id, uid)
+        if not acc:
+            return _err("Аккаунт не найден", 404)
+        from services import account_business_bot as _bb
+        op_id = await _bb.schedule(pool, uid, [acc_id],
+                                   label="Подключение бизнес-бота: повтор")
+        if not op_id:
+            return _err("Не удалось поставить подключение в очередь", 503)
+        return _json_resp({"ok": True, "op_id": op_id,
+                           "business_bot": _bb.describe({"status": _bb.PENDING})})
+
+    async def accounts_business_bot_summary(request: web.Request) -> web.Response:
+        """Сколько аккаунтов флота ещё без бизнес-бота Infragram (экран «Аккаунты»)."""
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        from services import account_business_bot as _bb
+        try:
+            summary = await _bb.bulk_summary(pool, uid)
+        except Exception:
+            log.exception("accounts_business_bot_summary uid=%s", uid)
+            return _err("Не удалось посчитать аккаунты", 503)
+        summary.pop("ids", None)
+        return _json_resp(summary)
+
+    async def accounts_business_bot_connect_all(request: web.Request) -> web.Response:
+        """«Подключить ко всем»: бот Infragram бизнес-ботом уже добавленных аккаунтов.
+
+        Список считается здесь же, на сервере, тем же запросом, что и число на
+        кнопке: подключённых, стоящих в очереди, без Premium и отключённых на
+        самом аккаунте не трогаем. Одна операция в общей очереди; исполнитель
+        останавливается после серии неожиданных ошибок (канарейка)."""
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        from services import account_business_bot as _bb
+        try:
+            summary = await _bb.bulk_summary(pool, uid)
+        except Exception:
+            log.exception("accounts_business_bot_connect_all uid=%s", uid)
+            return _err("Не удалось посчитать аккаунты", 503)
+        ids = summary["ids"]
+        if not ids:
+            return _err("Подключать нечего: на всех аккаунтах бот уже подключён или ждёт своей очереди", 409)
+        op_id = await _bb.schedule(pool, uid, ids,
+                                   label=f"Подключение бизнес-бота на {len(ids)} аккаунтах")
+        if not op_id:
+            return _err("Не удалось поставить подключение в очередь", 503)
+        return _json_resp({"ok": True, "op_id": op_id, "count": len(ids)})
 
     async def account_twofa_known(request: web.Request) -> web.Response:
         """Записать известный владельцу пароль 2FA, не меняя его в Telegram.
@@ -1461,14 +1594,22 @@ def setup_routes(app: web.Application, pool) -> None:
             from services import session_watch as _sw
             res = await asyncio.wait_for(
                 pse.list_sessions(acc["session_str"], {**dict(acc), "_low_risk": True}), timeout=30)
-            if not res.get("ok"):
+            if not isinstance(res, dict):
+                return _err("Список сеансов не подтверждён", 503)
+            if res.get("ok") is not True:
                 return _err(res.get("error") or "Не удалось получить список сеансов", 400)
+            rows, own_created = res.get("sessions"), res.get("own_created")
+            if not isinstance(rows, list) or type(own_created) is not int or own_created <= 0:
+                return _err("Список сеансов не подтверждён", 503)
             trusted = {int(h) for h in (acc.get("trusted_session_hashes") or ()) if h is not None}
-            own_created = int(res.get("own_created") or 0)
             old_enough = _sw.session_old_enough(own_created)
-            out = []
-            for s in res.get("sessions") or []:
-                h = int(s.get("hash") or 0)
+            out, seen = [], set()
+            for s in rows:
+                h = s.get("hash") if isinstance(s, dict) else None
+                if (type(h) is not int or not -(1 << 63) <= h < (1 << 63) or not h
+                        or h in seen or type(s.get("official")) is not bool):
+                    return _err("Список сеансов не подтверждён", 503)
+                seen.add(h)
                 # Отпечаток сеанса — int64, а JSON-число в браузере — double:
                 # всё, что больше 2^53, приходит в экран округлённым. Экран
                 # отправлял назад ДРУГОЙ отпечаток, «это я» ложилось на сеанс,
@@ -1482,7 +1623,7 @@ def setup_routes(app: web.Application, pool) -> None:
         except asyncio.TimeoutError:
             return _err("Аккаунт не ответил за 30с — проверьте прокси/сессию", 400)
         except Exception:
-            log.exception("account_sessions uid=%d acc=%d", uid, acc_id)
+            log.warning("account_sessions: unavailable")
             return _err("Ошибка получения сеансов", 400)
 
     async def account_session_close(request: web.Request) -> web.Response:
@@ -1646,9 +1787,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 "WHERE id=$2 AND owner_id=$3",
                 new_state, acc_id, uid)
             return _json_resp({"ok": True, "is_active": new_state})
-        except Exception:
+        except Exception as exc:
             log.exception("account_toggle uid=%d acc=%d", uid, acc_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def account_delete(request: web.Request) -> web.Response:
         """Удалить аккаунт."""
@@ -1676,9 +1817,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 pool, uid, "account_delete", target=str(acc_id))
             alert_owner_drain(pool, uid, "account_delete", phone or f"#{acc_id}")
             return _json_resp({"ok": True})
-        except Exception:
+        except Exception as exc:
             log.exception("account_delete uid=%d acc=%d", uid, acc_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def _export_tdata(request: web.Request, uid: int,
                             acc_id: int) -> web.Response | dict:
@@ -1842,9 +1983,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 from services.account_reset import reset_account
                 await reset_account(pool, acc_id, uid)
                 return _json_resp({"ok": True, "message": "⚡ Кулдаун и риск-карантин сброшены"})
-            except Exception:
+            except Exception as exc:
                 log.exception("reset_cooldown uid=%d acc=%d", uid, acc_id)
-                return _err(_INTERNAL_ERROR, 500)
+                return _owner_reason.response(exc)
         elif act == "export_session":
             # Готовая строка сессии = полный вход в чужой Telegram-аккаунт.
             # Поэтому дверь одна (в боте экспорта больше нет) и закрыта
@@ -1918,9 +2059,9 @@ def setup_routes(app: web.Application, pool) -> None:
             # Ban Weather (ImmunityBlockedError) — это НЕ сбой: честный 403 с
             # причиной вместо сырого 500 с внутренним текстом.
             return _err(str(exc) or "Требуется подписка", 403)
-        except Exception:
+        except Exception as exc:
             log.exception("account_action uid=%d acc=%d act=%s", uid, acc_id, act)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def account_post_story(request: web.Request) -> web.Response:
         """Story Manager: опубликовать историю на СВОЙ аккаунт из media_url.
@@ -1955,7 +2096,7 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Публикация не завершилась за 180с — проверьте прокси/сессию", 400)
         except Exception as exc:
             log.exception("account_post_story uid=%d acc=%d", uid, acc_id)
-            return _err(f"Ошибка: {str(exc)[:140]}", 400)
+            return _err(_console_error_ru(exc), 400)
         if res.get("ok"):
             return _json_resp({"ok": True, "status": res.get("status"),
                                "label": f"✅ История опубликована ({res.get('period_hours', 24)}ч)"})
@@ -2020,7 +2161,7 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Аккаунт не ответил за 60с — проверьте прокси/сессию", 400)
         except Exception as exc:
             log.exception("account_dialogs uid=%d acc=%d", uid, acc_id)
-            return _err(f"Ошибка: {str(exc)[:140]}", 400)
+            return _err(_console_error_ru(exc), 400)
         if not res.get("ok"):
             return _err(res.get("error") or "Не удалось получить диалоги", 400)
         return _json_resp({"ok": True, "dialogs": res.get("dialogs", [])})
@@ -2052,7 +2193,7 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Аккаунт не ответил за 60с — проверьте прокси/сессию", 400)
         except Exception as exc:
             log.exception("account_dialog_history uid=%d acc=%d", uid, acc_id)
-            return _err(f"Ошибка: {str(exc)[:140]}", 400)
+            return _err(_console_error_ru(exc), 400)
         if not res.get("ok"):
             return _err(res.get("error") or "Не удалось получить историю", 400)
         return _json_resp({"ok": True, "peer_name": res.get("peer_name"),
@@ -2088,7 +2229,7 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Аккаунт не ответил за 60с — проверьте прокси/сессию", 400)
         except Exception as exc:
             log.exception("account_dialog_send uid=%d acc=%d", uid, acc_id)
-            return _err(f"Ошибка: {str(exc)[:140]}", 400)
+            return _err(_console_error_ru(exc), 400)
         if not res.get("ok"):
             return _err(res.get("error") or "Не удалось отправить", 400)
         return _json_resp({"ok": True, "message_id": res.get("message_id")})
@@ -2150,7 +2291,7 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Отправка файла не завершилась за 180с — проверьте прокси/сессию", 400)
         except Exception as exc:
             log.exception("account_dialog_send_file uid=%d acc=%d", uid, acc_id)
-            return _err(f"Ошибка: {str(exc)[:140]}", 400)
+            return _err(_console_error_ru(exc), 400)
         if not res.get("ok"):
             return _err(res.get("error") or "Не удалось отправить файл", 400)
         return _json_resp({"ok": True, "message_id": res.get("message_id")})
@@ -2176,7 +2317,7 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Аккаунт не ответил за 60с — проверьте прокси/сессию", 400)
         except Exception as exc:
             log.exception("account_contacts uid=%d acc=%d", uid, acc_id)
-            return _err(f"Ошибка: {str(exc)[:140]}", 400)
+            return _err(_console_error_ru(exc), 400)
         if not res.get("ok"):
             return _err(res.get("error") or "Не удалось получить контакты", 400)
         return _json_resp({"ok": True, "contacts": res.get("contacts", [])})
@@ -2351,9 +2492,9 @@ def setup_routes(app: web.Application, pool) -> None:
             if saved is None:
                 return _err("Аккаунт не найден", 404)
             return _json_resp({"ok": True, "proxy_id": saved["proxy_id"]})
-        except Exception:
+        except Exception as exc:
             log.exception("account_set_proxy uid=%d acc=%d", uid, acc_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def _account_command(request: web.Request, name: str) -> web.Response:
         """Ручка-транспорт: разбор запроса → команда шины → прежняя форма ответа.
@@ -2377,7 +2518,9 @@ def setup_routes(app: web.Application, pool) -> None:
         code = http_status(receipt)
         if code == 500:
             log.error("%s uid=%d acc=%d: %s", name, uid, acc_id, receipt.message)
-            return _err(_INTERNAL_ERROR, 500)
+            # `receipt.message` — для журнала: это текст исполнителя, и он
+            # бывает английским. Владельцу — по-русски и про его аккаунт.
+            return _err("Действие над аккаунтом не выполнено.", 500)
         if not receipt.ok:
             return _err(receipt.message, code)
         return _json_resp(receipt.legacy_response())
@@ -2413,9 +2556,68 @@ def setup_routes(app: web.Application, pool) -> None:
             # Отказ по тарифу (operation_bus.PlanRequiredError) — это НЕ сбой:
             # честный 403 с причиной вместо сырого 500 с внутренним текстом.
             return _err(str(exc) or "Требуется подписка", 403)
-        except Exception:
+        except Exception as exc:
             log.exception("account_check_one uid=%d acc=%d", uid, acc_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
+
+    # Условие «залип» — ОДНО на подъём флота и на его предпросмотр. Пять
+    # признаков залипания легко разойтись двум копиям, а тогда кнопка обещает
+    # одно число, а поднимает другое.
+    _REVIVE_STUCK_SQL = (
+        " AND ("
+        "      COALESCE(is_active, FALSE) = FALSE"
+        "   OR COALESCE(in_operation, FALSE) = TRUE"
+        "   OR cooldown_until IS NOT NULL"
+        "   OR COALESCE(acc_status, 'active') <> 'active'"
+        "   OR COALESCE(trust_score, 1.0) < 1.0"
+        ")")
+
+    async def _revive_busy(uid: int) -> tuple[list[int], set[int]]:
+        """Аккаунты владельца с сессией и те из них, что заняты прямо сейчас.
+
+        Оба источника правды: аренда в БД (её держит любой процесс) и память
+        этого процесса. Бросает исключение при сбое — вызывающий обязан
+        фейлиться ЗАКРЫТО: цена ошибки здесь — сожжённая сессия.
+        """
+        _own = await pool.fetch(
+            "SELECT id, (op_lease_until IS NOT NULL "
+            "            AND op_lease_until > now()) AS leased "
+            "  FROM tg_accounts "
+            " WHERE owner_id=$1 AND session_str IS NOT NULL "
+            "   AND session_str != ''",
+            uid,
+        )
+        own_ids = [int(r["id"]) for r in (_own or [])]
+        busy = {int(r["id"]) for r in (_own or []) if r["leased"]}
+        from services import op_worker as _opw
+        busy |= await _opw.accounts_busy_now(own_ids)
+        return own_ids, busy
+
+    async def accounts_revive_preview(request: web.Request) -> web.Response:
+        """Скольких поднимет «Поднять флот» — ТЕМ ЖЕ условием.
+
+        Подтверждение перечисляло, что именно снимется, но не говорило, со
+        скольких аккаунтов: на флоте, где залип один, и на флоте, где залипли
+        все двести, текст был один и тот же.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        try:
+            own_ids, busy = await _revive_busy(uid)
+            stuck = await pool.fetchval(
+                "SELECT COUNT(*) FROM tg_accounts"
+                " WHERE owner_id=$1 AND session_str IS NOT NULL AND session_str != ''"
+                " AND NOT (id = ANY($2::int[]))"
+                " AND (op_lease_until IS NULL OR op_lease_until < now())"
+                + _REVIVE_STUCK_SQL,
+                uid, sorted(busy))
+        except Exception:
+            log.exception("accounts_revive_preview uid=%s", uid)
+            return _err("Не удалось проверить состояние флота", 500)
+        return _json_resp({"ok": True, "stuck": int(stuck or 0),
+                           "busy_skipped": len(busy),
+                           "with_session": len(own_ids)})
 
     async def accounts_revive(request: web.Request) -> web.Response:
         """«Поднять флот»: снять операционные блокировки со ВСЕХ аккаунтов
@@ -2448,18 +2650,7 @@ def setup_routes(app: web.Application, pool) -> None:
         _own_ids: list[int] = []
         busy: set[int] = set()
         try:
-            _own = await pool.fetch(
-                "SELECT id, (op_lease_until IS NOT NULL "
-                "            AND op_lease_until > now()) AS leased "
-                "  FROM tg_accounts "
-                " WHERE owner_id=$1 AND session_str IS NOT NULL "
-                "   AND session_str != ''",
-                uid,
-            )
-            _own_ids = [int(r["id"]) for r in (_own or [])]
-            busy = {int(r["id"]) for r in (_own or []) if r["leased"]}
-            from services import op_worker as _opw
-            busy |= await _opw.accounts_busy_now(_own_ids)
+            _own_ids, busy = await _revive_busy(uid)
         except Exception:
             log.exception("accounts_revive uid=%s: проверка занятости", uid)
             return _err(
@@ -2488,14 +2679,8 @@ def setup_routes(app: web.Application, pool) -> None:
                    WHERE owner_id=$1
                      AND session_str IS NOT NULL AND session_str != ''
                      AND NOT (id = ANY($2::int[]))
-                     AND (op_lease_until IS NULL OR op_lease_until < now())
-                     AND (
-                           COALESCE(is_active, FALSE) = FALSE
-                        OR COALESCE(in_operation, FALSE) = TRUE
-                        OR cooldown_until IS NOT NULL
-                        OR COALESCE(acc_status, 'active') <> 'active'
-                        OR COALESCE(trust_score, 1.0) < 1.0
-                     )""",
+                     AND (op_lease_until IS NULL OR op_lease_until < now())"""
+                + _REVIVE_STUCK_SQL,
                 uid, sorted(busy),
             )
             try:
@@ -2529,9 +2714,9 @@ def setup_routes(app: web.Application, pool) -> None:
                 log.debug("accounts_revive: op_worker release skipped", exc_info=True)
             return _json_resp(
                 {"ok": True, "revived": revived, "busy_skipped": len(busy)})
-        except Exception:
+        except Exception as exc:
             log.exception("accounts_revive uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def start_warmup(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -2611,9 +2796,9 @@ def setup_routes(app: web.Application, pool) -> None:
         try:
             from services.infra_memory import get_account_health
             return _json_resp(await get_account_health(pool, uid))
-        except Exception:
+        except Exception as exc:
             log.exception("accounts_health uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def accounts_survival(request: web.Request) -> web.Response:
         """Выживаемость флота: доля потерь за 7 и 30 дней, причины, тренд."""
@@ -2623,9 +2808,9 @@ def setup_routes(app: web.Application, pool) -> None:
         try:
             from services.account_survival import fetch_survival
             return _json_resp(await fetch_survival(pool, uid))
-        except Exception:
+        except Exception as exc:
             log.exception("accounts_survival uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
 
     async def _resolve_proxy_url(_uid: int, proxy_id) -> tuple[int | None, str | None]:
         """proxy_id → (validated_proxy_id, proxy_url) со скоупом по владельцу."""
@@ -2673,11 +2858,22 @@ def setup_routes(app: web.Application, pool) -> None:
         фронте останавливается молча. Настоящую причину знает только лог,
         куда владелец не заглядывает.
         """
+        # Сбой базы или сети при сохранении входа — не отказ Telegram: его
+        # причину называет owner_reason (A6), иначе вышло бы «Telegram отказал».
+        r = _owner_reason.classify(exc)
+        if r.code != "error":
+            return r.message
         try:
             from services import account_manager as am
             return am.login_error_ru(exc) or fallback
         except Exception:
             return fallback
+
+    def _import_err(exc, fallback: str) -> str:
+        """Сбой импорта файла сессии: известная причина (owner_reason) или
+        прежний текст — отказом Telegram это не называем."""
+        r = _owner_reason.classify(exc)
+        return r.message if r.code != "error" else fallback
 
     async def account_add_phone_start(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -2737,9 +2933,9 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Telegram не ответил за 40с", 400)
         except ValueError as ve:
             return _err(str(ve), 400)
-        except Exception:
+        except Exception as exc:
             log.exception("account_add_phone_code uid=%s", uid)
-            return _err("Не удалось подтвердить код", 400)
+            return _err(_login_err(exc, "Не удалось подтвердить код"), 400)
 
     async def account_add_phone_2fa(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -2760,9 +2956,9 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Telegram не ответил за 40с", 400)
         except ValueError as ve:
             return _err(str(ve), 400)
-        except Exception:
+        except Exception as exc:
             log.exception("account_add_phone_2fa uid=%s", uid)
-            return _err("Не удалось подтвердить 2FA", 400)
+            return _err(_login_err(exc, "Не удалось подтвердить 2FA"), 400)
 
     async def account_add_phone_resend(request: web.Request) -> web.Response:
         """Повторный запрос кода авторизации (кнопка «Повторить»).
@@ -2819,9 +3015,9 @@ def setup_routes(app: web.Application, pool) -> None:
             return _json_resp({"ok": True, "qr_png": f"data:image/png;base64,{b64}"})
         except asyncio.TimeoutError:
             return _err("Не удалось создать QR за 40с", 400)
-        except Exception:
+        except Exception as exc:
             log.exception("account_add_qr_start uid=%s", uid)
-            return _err("Не удалось создать QR", 400)
+            return _err(_login_err(exc, "Не удалось создать QR"), 400)
 
     async def account_add_qr_poll(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -2847,9 +3043,9 @@ def setup_routes(app: web.Application, pool) -> None:
         except ValueError as ve:
             # Лимит тарифа или нет личности аккаунта — причина для человека.
             return _err(str(ve), 400)
-        except Exception:
+        except Exception as exc:
             log.exception("account_add_qr_poll uid=%s", uid)
-            return _err("Ошибка ожидания QR", 400)
+            return _err(_login_err(exc, "Ошибка ожидания QR"), 400)
 
     async def account_add_qr_2fa(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -2868,9 +3064,9 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Telegram не ответил за 40с", 400)
         except ValueError as ve:
             return _err(str(ve), 400)
-        except Exception:
+        except Exception as exc:
             log.exception("account_add_qr_2fa uid=%s", uid)
-            return _err("Не удалось подтвердить 2FA", 400)
+            return _err(_login_err(exc, "Не удалось подтвердить 2FA"), 400)
 
     async def _multipart_file_and_proxy(request, max_bytes: int,
                                         extra: dict | None = None):
@@ -2917,9 +3113,9 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err(str(ve), 400)
         except asyncio.TimeoutError:
             return _err("Импорт занял слишком долго — проверьте прокси/сессию", 400)
-        except Exception:
+        except Exception as exc:
             log.exception("account_add_session_file uid=%s", uid)
-            return _err("Не удалось импортировать .session", 400)
+            return _err(_import_err(exc, "Не удалось импортировать .session"), 400)
 
     async def _persist_batch(uid: int, proxy_id, res: dict) -> web.Response:
         """Сохранить партию аккаунтов (tdata или пары .session+.json)."""
@@ -2977,11 +3173,12 @@ def setup_routes(app: web.Application, pool) -> None:
             return _err("Конвертер tdata недоступен на сервере — используйте .session или строку", 400)
         except asyncio.TimeoutError:
             return _err("Конвертация tdata заняла слишком долго", 400)
-        except Exception:
+        except Exception as exc:
             log.exception("account_add_tdata uid=%s", uid)
-            return _err("Не удалось импортировать tdata", 400)
+            return _err(_import_err(exc, "Не удалось импортировать tdata"), 400)
 
     app.router.add_post("/api/miniapp/accounts/revive", accounts_revive)
+    app.router.add_get("/api/miniapp/accounts/revive/preview", accounts_revive_preview)
     # Подписи уровня риска — НА СЕРВЕРЕ: тот же балл печатает тревога
     # `account_monitor.ban_risk_check`, и собери подписи экран у себя, на
     # новом уровне два интерфейса продукта сказали бы разное.
@@ -3018,9 +3215,9 @@ def setup_routes(app: web.Application, pool) -> None:
         try:
             from services import behavioral_engine as _be
             pred = await _be.predict_owned_ban_risk(pool, acc_id, uid)
-        except Exception:
+        except Exception as exc:
             log.exception("account_ban_risk uid=%s acc=%s", uid, acc_id)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         if pred is None:
             return _err("Аккаунт не найден", 404)
         level = pred.get("risk_level") or "unknown"
@@ -3046,6 +3243,24 @@ def setup_routes(app: web.Application, pool) -> None:
     app.router.add_post("/api/miniapp/accounts/check", accounts_check)
     app.router.add_post("/api/miniapp/accounts/check_all", accounts_check)
 
+    async def accounts_cooled_preview(request: web.Request) -> web.Response:
+        """Сколько аккаунтов остывает — тем же списком, что и сбросит кнопка.
+
+        Подтверждение говорило «со всех остывающих» без числа, а остывание
+        назначено защитой от флуда: снимать его вслепую — это и есть способ
+        получить бан там, где причина ещё не ушла.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        from services.account_reset import cooled_account_ids
+        try:
+            cooled = await cooled_account_ids(pool, uid)
+        except Exception as exc:
+            log.exception("accounts_cooled_preview uid=%d", uid)
+            return _owner_reason.response(exc, fallback="Не удалось посчитать остывающие аккаунты")
+        return _json_resp({"ok": True, "cooled": len(cooled)})
+
     async def accounts_reset_cooled(request: web.Request) -> web.Response:
         """Снять кулдаун и риск-карантин со ВСЕХ остывающих аккаунтов.
 
@@ -3065,9 +3280,9 @@ def setup_routes(app: web.Application, pool) -> None:
         from services.account_reset import cooled_account_ids, reset_all_cooled
         try:
             cooled = await cooled_account_ids(pool, uid)
-        except Exception:
+        except Exception as exc:
             log.exception("accounts_reset_cooled list uid=%d", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc)
         if not cooled:
             # Честный ответ вместо «сброшено 0»: нечего сбрасывать — это не
             # сбой и не успех, и кнопка обязана сказать именно это.
@@ -3087,10 +3302,14 @@ def setup_routes(app: web.Application, pool) -> None:
 
     app.router.add_post("/api/miniapp/accounts/mass", accounts_mass)
     app.router.add_post("/api/miniapp/accounts/reset_cooled", accounts_reset_cooled)
+    app.router.add_get("/api/miniapp/accounts/cooled", accounts_cooled_preview)
     app.router.add_post("/api/miniapp/account/{acc_id}/profile", account_profile)
     app.router.add_post("/api/miniapp/account/{acc_id}/login_code", account_login_code)
     app.router.add_post("/api/miniapp/account/{acc_id}/check_restriction", account_check_restriction)
     app.router.add_post("/api/miniapp/account/{acc_id}/twofa_known", account_twofa_known)
+    app.router.add_post("/api/miniapp/account/{acc_id}/business_bot", account_business_bot_connect)
+    app.router.add_get("/api/miniapp/accounts/business_bot", accounts_business_bot_summary)
+    app.router.add_post("/api/miniapp/accounts/business_bot/connect_all", accounts_business_bot_connect_all)
     app.router.add_get("/api/miniapp/account/{acc_id}/sessions", account_sessions)
     app.router.add_get("/api/miniapp/account/{acc_id}/avatar", account_avatar)
     app.router.add_get("/api/miniapp/account/{acc_id}/ban_risk", account_ban_risk)

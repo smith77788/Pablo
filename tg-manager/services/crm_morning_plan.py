@@ -22,6 +22,8 @@ import logging
 
 log = logging.getLogger(__name__)
 
+from services.unpaid_invoices import OLD_DAYS as UNPAID_OLD_DAYS
+
 SWEEP_EVERY_S = 600.0
 HOUR_FROM, HOUR_TO = 9, 12
 PREF = "lead_reminder"
@@ -44,6 +46,15 @@ WITH due AS (
                     UNION
                     SELECT DISTINCT owner_id FROM bot_sales_orders
                      WHERE created_at > NOW() - INTERVAL '22 days'
+                    UNION
+                    -- Забытый счёт — ровно тот случай, когда другой работы у
+                    -- владельца может не быть вовсе: заказ старше 22 дней, и
+                    -- без этой ветки план про него молчал бы навсегда. Условие
+                    -- то же, что в services/unpaid_invoices.
+                    SELECT DISTINCT owner_id FROM bot_sales_orders
+                     WHERE invoice_sent_at IS NOT NULL AND paid_at IS NULL
+                       AND status <> 'cancelled'
+                       AND invoice_sent_at > NOW() - INTERVAL '{UNPAID_OLD_DAYS} days'
                     UNION
                     SELECT DISTINCT owner_id FROM crm_aftercare_marks
                      WHERE kind = 'unhappy' AND created_at > NOW() - INTERVAL '1 day') x
@@ -135,13 +146,26 @@ async def gather(pool, owner_id: int) -> dict:
         rep = await crm_repeat.scan(pool, owner_id)
         due = rep["due"]
         if due:
+            # У покупателя бота карточки может не быть вовсе: его номер лежит
+            # прямо в строке, и в контрольную группу он входит по нему, а не
+            # по карточке, которой нет (services/crm_repeat).
+            cids = [d["contact_id"] for d in due if d.get("contact_id")]
             tg = {str(r["id"]): r["telegram_user_id"] for r in await pool.fetch(
                 "SELECT id, telegram_user_id FROM unified_contacts WHERE owner_id = $1 "
                 "AND id = ANY($2::uuid[]) AND telegram_user_id IS NOT NULL",
-                owner_id, [d["contact_id"] for d in due])}
+                owner_id, cids)} if cids else {}
+            no_card = {int(d["tg_user_id"]) for d in due
+                       if not d.get("contact_id") and int(d.get("tg_user_id") or 0)}
             pct = int((await _settings(pool, owner_id)).get("holdout_pct", 10))
-            on = await crm_holdout.split(pool, owner_id, "repeat_due", list(tg.values()), pct)
-            due = [d for d in due if d["contact_id"] not in tg or tg[d["contact_id"]] in on]
+            on = await crm_holdout.split(pool, owner_id, "repeat_due",
+                                         list(tg.values()) + sorted(no_card), pct)
+            def _on(d):
+                cid = d.get("contact_id")
+                if cid:
+                    return cid not in tg or tg[cid] in on
+                num = int(d.get("tg_user_id") or 0)
+                return not num or num in on
+            due = [d for d in due if _on(d)]
         out["repeat"] = (len(due), [d["name"] for d in due[:NAMES]])
         out["comeback"] = (len(rep["comeback"]), [d["name"] for d in rep["comeback"][:NAMES]])
     except Exception:
@@ -182,6 +206,15 @@ async def gather(pool, owner_id: int) -> dict:
         out["wait_price"] = (len(wp), [crm_wait_price.label(x) for x in wp[:NAMES]])
     except Exception:
         log.debug("crm_morning_plan: цена ожидания недоступна", exc_info=True)
+    # Счета без оплаты (services/unpaid_invoices): деньги уже обещаны и ещё не
+    # пришли — дороже этого в плане нет ничего. Суммы ПО ВАЛЮТАМ.
+    try:
+        from services import unpaid_invoices as _ui
+        got = await _ui.waiting(pool, owner_id)
+        if got:
+            out["unpaid"] = got
+    except Exception:
+        log.debug("crm_morning_plan: счета без оплаты недоступны", exc_info=True)
     out["cold"] = await names(
         f"SELECT {_NAME} AS name FROM contact_crm cc "
         f"JOIN unified_contacts uc ON uc.id = cc.contact_id AND uc.owner_id = cc.owner_id "
@@ -204,6 +237,18 @@ def plan_text(data: dict) -> str | None:
     открытые заказы с риском возврата (успокоить насчёт возврата до отправки),
     остывающие сделки (самые крупные первыми)."""
     rows = []
+    # Счёт без оплаты — деньги, которые уже обещаны и ещё не пришли, поэтому
+    # строка идёт первой. Дату ставим ТОЛЬКО когда она есть: «самый старый с —»
+    # хуже, чем строка без даты.
+    unpaid = data.get("unpaid") or None
+    if unpaid and int(unpaid.get("count") or 0):
+        from services import unpaid_invoices as _ui
+        money = _ui.money_text(unpaid.get("money"))
+        old_at = unpaid.get("oldest")
+        rows.append("💳 Счета без оплаты — " + str(int(unpaid["count"]))
+                    + (f" на {html.escape(money)}" if money else "")
+                    + (f"; самый старый с {old_at:%d.%m}"
+                       if hasattr(old_at, "strftime") else ""))
     spec = (("ours", "🔴 Наши обещания, срок прошёл"),
             ("unhappy", "😟 Недовольны после покупки"),
             ("waiting", "💬 Ждут вашего ответа"),
@@ -235,15 +280,41 @@ def plan_text(data: dict) -> str | None:
     return "☀️ <b>План на сегодня в CRM</b>\n\n" + "\n".join(rows)
 
 
-def _markup():
+def plan_door(data: dict) -> tuple[str, str]:
+    """Куда ведёт кнопка плана: (метка, якорь). ЧИСТАЯ.
+
+    Кнопка вела в общую CRM, хотя первая же строка плана говорит, где горит:
+    владелец читал «наши обещания, срок прошёл — 3», нажимал «Открыть CRM» и
+    искал эти три штуки сам. Дверь выбирается по тому, что план и сказал.
+    """
+    ours = (data.get("ours") or (0, []))[0]
+    theirs = (data.get("theirs") or (0, []))[0]
+    if ours or theirs:
+        return "🤝 Открыть обещания", "#promises"
+    # Неоплаченный счёт чинят в «Менеджере продаж»: там у заказа и напоминание
+    # об оплате, и переписка с покупателем. Дверь ведёт в раздел «Продажи», где
+    # этот экран и стоит: отдельного маршрута к нему из бота нет, и обещать
+    # его мы не вправе.
+    if int((data.get("unpaid") or {}).get("count") or 0):
+        return "💳 Открыть продажи", "#section:sales"
+    groups = data.get("wish_groups") or []
+    if any(int(g.get("waiting") or 0) for g in groups):
+        return "🧾 Кому сообщить о товаре", "#wishes:waiting"
+    if groups:
+        return "🧾 Открыть желания", "#wishes"
+    return "💼 Открыть CRM", "#crm"
+
+
+def _markup(data: dict | None = None):
     from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, WebAppInfo
     rows = []
+    label, anchor = plan_door(data or {})
     try:
         from config import MINI_APP_URL
         from bot.handlers.botmother_menu import _valid_mini_app_url
         url = _valid_mini_app_url((MINI_APP_URL or "").split("#")[0])
         if url:
-            rows.append([InlineKeyboardButton(text="💼 Открыть CRM", web_app=WebAppInfo(url=url + "#crm"))])
+            rows.append([InlineKeyboardButton(text=label, web_app=WebAppInfo(url=url + anchor))])
     except Exception:
         log.debug("crm_morning_plan: кнопка CRM недоступна", exc_info=True)
     rows.append([InlineKeyboardButton(text="Не присылать план", callback_data="crmplan:off")])
@@ -265,7 +336,7 @@ async def send_due(pool) -> int:
             continue
         if not text:
             continue
-        if await notify_outbox.enqueue(pool, owner, PREF, text, _markup()):
+        if await notify_outbox.enqueue(pool, owner, PREF, text, _markup(data)):
             sent += 1
             if data.get("_aftercare"):
                 from services.crm_aftercare import mark_shown

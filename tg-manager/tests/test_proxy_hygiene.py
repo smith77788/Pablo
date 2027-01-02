@@ -74,7 +74,10 @@ def test_endpoints_routes_and_ui_wired():
     assert "async def proxy_cleanup_dead" in api and "async def proxy_export" in api
     # cleanup удаляет только НЕназначенные мёртвые (NOT EXISTS по tg_accounts)
     cseg = api[api.index("async def proxy_cleanup_dead"):api.index("async def proxy_export")]
-    assert "is_alive IS FALSE" in cseg and "NOT EXISTS" in cseg
+    assert "cleanup_dead_unassigned(pool, uid)" in cseg, "мини-апп чистит мимо общей двери"
+    door = _read("services/proxy_hygiene.py")
+    door = door[door.index("async def cleanup_dead_unassigned"):door.index("async def export_proxies")]
+    assert "is_alive IS FALSE" in door and "NOT EXISTS" in door
     assert 'add_post("/api/miniapp/proxy/cleanup_dead", proxy_cleanup_dead)' in api
     assert 'add_get("/api/miniapp/proxy/export", proxy_export)' in api
     ui = miniapp_source()

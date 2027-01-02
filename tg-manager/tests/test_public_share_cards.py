@@ -287,7 +287,7 @@ async def test_private_catalog_card_builds_a_fixed_webapp_url(monkeypatch):
     card = catalog.BY_START["share_deals"]
     await _open_shared_app_section(msg, card)
     markup = msg.answer.await_args.kwargs["reply_markup"]
-    assert markup.inline_keyboard[0][0].web_app.url == "https://infragram.up.railway.app/miniapp/#deals"
+    assert markup.inline_keyboard[0][0].web_app.url == "https://infragram.up.railway.app/miniapp/?open=deals#deals"
 
 
 @pytest.mark.asyncio

@@ -39,7 +39,7 @@ def test_empty_receiver_is_distinct_from_crm_and_links_to_owner_authenticated_ap
     assert "добавьте её оттуда" in text and "и без канала-приёмника" in text
     assert any(b.callback_data == "nroute:add" for b in buttons)
     crm = next(b for b in buttons if b.text == "📇 Открыть CRM")
-    assert crm.web_app.url == "https://example.test/miniapp/#deals"
+    assert crm.web_app.url == "https://example.test/miniapp/?open=deals#deals"
     assert crm.callback_data is None and crm.url is None
     # This fragment is an actual app route, opened after normal session setup.
     from pathlib import Path

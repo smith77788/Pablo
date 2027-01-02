@@ -33,6 +33,8 @@
 import ast
 import pathlib
 
+from tests.worker_source import worker_file_of
+
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 # Объявление функции вызовом не считается: перепись смотрит только на ast.Call.
 GATE = "enqueue_op_with_approval"
@@ -93,7 +95,7 @@ def _function_source(rel: str, name: str) -> str:
 
 def test_the_eyes_are_really_absent():
     """Не догадка: вот чего именно нет."""
-    body = _function_source("services/op_worker.py", "_watchdog_alerts")
+    body = _function_source(worker_file_of("_watchdog_alerts"), "_watchdog_alerts")
     assert "waiting_approval" not in body, (
         "сторож алертов научился видеть ожидающие подтверждения — значит "
         "половина долга закрыта, перечитайте докстринг этого файла")

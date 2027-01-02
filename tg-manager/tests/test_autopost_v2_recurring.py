@@ -6,12 +6,10 @@ Recurring раньше был только у managed-бот рассылок (s
 """
 from __future__ import annotations
 
-import inspect
+from services import mini_app_api, op_worker
 
-from services import op_worker
-from services import mini_app_api
-from tests.miniapp_source import api_source
-from tests.miniapp_source import miniapp_source
+from tests.miniapp_source import api_source, miniapp_source
+from tests.worker_source import worker_source
 
 
 def test_allowlist_has_posting_ops_only():
@@ -24,7 +22,7 @@ def test_allowlist_has_posting_ops_only():
 
 
 def test_op_worker_reschedules_on_done():
-    src = inspect.getsource(op_worker)
+    src = worker_source()
     # Переочередь гейтится результативностью + allowlist + repeat_interval_min.
     # Раньше гейт был `_final_status == "done"`, и один сбойный канал в серии
     # НАВСЕГДА обрывал автопостинг: итерация закрывалась не «done», следующая

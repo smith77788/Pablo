@@ -106,6 +106,15 @@ console.log('переполнений:', o, ' мелких зон:', t);
 const agg = {};
 for (const f of res.findings) for (const t of f.taps) { const k = (t.cls||'(без класса)') + ' | h=' + t.h + ' | w=' + t.w + ' | «' + (t.txt||'') + '» | ' + f.label; agg[k] = (agg[k]||0)+1; }
 console.log(Object.entries(agg).sort((a,b)=>b[1]-a[1]).slice(0,30).map(([k,v])=>`  ${v}x  ${k}`).join('\n'));
+// Переполнения СЧИТАЛИСЬ и не печатались: отчёт сообщал «переполнений: 2» и ни
+// одного адреса, то есть чинить по нему было нечего. Находка без места — это
+// не находка (14.12.2026).
+const over = {};
+for (const f of res.findings) for (const t of f.over) { const k = t.tag + (t.cls ? '.' + t.cls.split(' ').join('.') : '') + ' | правый край ' + t.right + 'px | «' + (t.txt||'') + '» | ' + f.label; over[k] = (over[k]||0)+1; }
+if (Object.keys(over).length) {
+  console.log('где вылезает за 360px:');
+  console.log(Object.entries(over).sort((a,b)=>b[1]-a[1]).slice(0,20).map(([k,v])=>`  ${v}x  ${k}`).join('\n'));
+}
 console.log('js-ошибок:', errs.length); errs.slice(0,6).forEach(e=>console.log('  '+e));
 // Последняя строка — машинная, чтобы измеритель мог звать тест, а не только
 // глаза. Без теста его не звал НИКТО: ни pytest, ни CI, — и девять мелких зон
@@ -115,5 +124,6 @@ console.log('JSON ' + JSON.stringify({
   over: o, taps: t, errors: errs.length, opens: res.opens, ran: res.ran,
   overflow: res.findings.flatMap(f => f.over.map(x => ({ ...x, label: f.label }))).slice(0, 12),
   worst: Object.entries(agg).sort((a, b) => b[1] - a[1]).slice(0, 12).map(([k, v]) => v + 'x ' + k),
+  worst_over: Object.entries(over).sort((a, b) => b[1] - a[1]).slice(0, 12).map(([k, v]) => v + 'x ' + k),
 }));
 await browser.close();

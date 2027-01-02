@@ -170,7 +170,7 @@ function _vlRulesHtml(d) {
     <div class="row"><div class="row-body"><div class="row-name">Показывать тех, кто остынет в ближайшие</div><div class="row-val">стандарт: ${def.cooling_window_hours} ч</div></div>
     <input class="vl-in" type="number" inputmode="numeric" min="1" max="168" id="vlCoolWin" value="${r.cooling_window_hours}" style="flex:0 0 90px;width:90px"> <span style="font-size:var(--fs-sm);color:var(--hint);margin-left:4px">ч</span></div></div>`;
   h += `<div style="padding:12px 0 4px"><button class="btn btn-p" data-main style="width:100%" onclick="vlRulesSave()">💾 Сохранить правила</button></div>
-    <div style="padding:4px 0"><button class="btn btn-s" style="width:100%" onclick="vlRulesReset()">↺ Вернуть стандартные</button></div>
+    <div style="padding:4px 16px"><button class="btn btn-s" style="width:100%" onclick="vlRulesReset()">↺ Вернуть стандартные</button></div>
     <div style="height:16px"></div>`;
   return h;
 }
@@ -298,7 +298,7 @@ async function openVLayerEntity(entityType, entityId) {
       html += '<div class="lst">' + tr.slice().reverse().map(t => `<div class="row">
         <div class="row-body">
           <div class="row-name">${t.from_label ? esc(t.from_label) + ' → ' : ''}${esc(t.to_label || '')}</div>
-          <div class="row-val">${t.at ? new Date(t.at).toLocaleString('ru-RU') : ''}${(t.reason_label || t.reason) ? ' · ' + esc(t.reason_label || t.reason) : ''}</div>
+          <div class="row-val">${t.at ? dt(t.at) : ''}${(t.reason_label || t.reason) ? ' · ' + esc(t.reason_label || t.reason) : ''}</div>
         </div></div>`).join('') + '</div>';
     }
     html += '<div style="height:16px"></div>';
@@ -441,7 +441,17 @@ async function openNotaryCert(id) {
   txt('notaryCert', '<div class="spin-wrap"><div class="spin"></div></div>');
   try {
     const d = await api('/api/miniapp/notary/'+id);
-    const f = d.facts || {};
+    const f = d.facts || {}, w = d.watch || {};
+    // Что ОБЕЩАЛИ и когда пост пропал — главные факты спора с каналом, и
+    // именно их на экране не было: сервер отдавал и окно размещения, и
+    // absent_since, а протокол показывал только «последний раз на месте».
+    const _dt = v => v ? dt(v) : '—';
+    const pf = _dt(w.promised_from), pu = _dt(w.promised_until);
+    const promisedNote = f.absent_since
+      ? ('🔴 пропал ' + _dt(f.absent_since))
+      : (f.held_min_h != null
+          ? 'Пост не пропадал ни в одной проверке'
+          : 'Проверок пока не было');
     // Подпись показываем только подтверждённую: «подписано, но не сходится» —
     // хуже, чем без подписи вовсе.
     const sigRow = d.signed
@@ -463,11 +473,15 @@ async function openNotaryCert(id) {
       </div>
       ${burst}
       <div class="lst">
-        <div class="row"><div class="row-body"><div class="row-name">Впервые зафиксирован</div><div class="row-val">${f.first_seen_at?new Date(f.first_seen_at).toLocaleString('ru-RU'):'—'}</div></div></div>
-        <div class="row"><div class="row-body"><div class="row-name">Последний раз на месте</div><div class="row-val">${f.last_seen_at?new Date(f.last_seen_at).toLocaleString('ru-RU'):'—'}</div></div></div>
+        ${w.channel_ref ? `<div class="row"><div class="row-body"><div class="row-name">Канал</div><div class="row-val">${esc(w.channel_title || w.channel_ref)}${w.advertiser ? ' · рекламодатель: ' + esc(w.advertiser) : ''}</div></div></div>` : ''}
+        <div class="row"><div class="row-body"><div class="row-name">Обещанное размещение</div><div class="row-val">${pf} → ${pu}</div>
+          <div class="row-val" style="color:var(--hint)">${promisedNote}</div></div></div>
+        <div class="row"><div class="row-body"><div class="row-name">Впервые зафиксирован</div><div class="row-val">${f.first_seen_at?dt(f.first_seen_at):'—'}</div></div></div>
+        <div class="row"><div class="row-body"><div class="row-name">Последний раз на месте</div><div class="row-val">${f.last_seen_at?dt(f.last_seen_at):'—'}</div></div></div>
         <div class="row"><div class="row-body"><div class="row-name">Подтверждённое удержание</div><div class="row-val">${f.held_min_h!=null?('не менее '+Number(f.held_min_h).toFixed(1).replace('.',',')+' ч'):'—'}</div></div></div>
         <div class="row"><div class="row-body"><div class="row-name">Просмотры</div><div class="row-val">${f.views_first!=null?(num(f.views_first)+' → '+num(f.views_last)):'—'}</div></div></div>
-        <div class="row"><div class="row-body"><div class="row-name">Наблюдений</div><div class="row-val">${num(f.n_total||0)} · покрытие ${Math.round((f.coverage||0)*100)}%</div></div></div>
+        <div class="row"><div class="row-body"><div class="row-name">Наблюдений</div><div class="row-val">${num(f.n_total||0)} · покрытие ${Math.round((f.coverage||0)*100)}%</div>
+          <div class="row-val" style="color:var(--hint)">на месте ${num(f.n_present||0)} · отсутствует ${num(f.n_absent||0)} · не удалось проверить ${num(f.n_unknown||0)}</div></div></div>
         ${sigRow}
       </div>
       <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">
@@ -481,7 +495,7 @@ async function openNotaryCert(id) {
         const lbl = o.state==='present'?'на месте':o.state==='absent'?'отсутствует':'не удалось';
         return `<div class="row"><div class="row-body">
           <div class="row-name">${ico} ${lbl}${o.views!=null?(' · '+num(o.views)):''}</div>
-          <div class="row-val">${o.observed_at?new Date(o.observed_at).toLocaleString('ru-RU'):''}${o.detail?(' · '+esc(String(o.detail).substring(0,60))):''}</div>
+          <div class="row-val">${o.observed_at?dt(o.observed_at):''}${o.detail?(' · '+esc(String(o.detail).substring(0,60))):''}</div>
         </div></div>`;
       }).join('') || '<div style="padding:10px;color:var(--hint);font-size:var(--fs-md)">Наблюдений пока нет</div>'}</div>
       <div style="height:16px"></div>`);
@@ -628,7 +642,7 @@ function rehabRestLabel(h) {
 
 function rehabWhen(iso) {
   if (!iso) return '';
-  try { return new Date(iso).toLocaleString('ru-RU',{day:'numeric',month:'long',hour:'2-digit',minute:'2-digit'}); }
+  try { return dt(iso, {day:'numeric',month:'long',hour:'2-digit',minute:'2-digit'}); }
   catch(_) { return ''; }
 }
 
@@ -668,8 +682,13 @@ async function openRehab(keep) {
     txt('rehabBanner', paused ? `<div style="margin:0 16px 10px;background:var(--bg2);border-left:3px solid var(--orange,#f59e0b);border-radius:8px;padding:10px 12px;font-size:var(--fs-md);line-height:1.4">
         ⏸ <b>Восстановление на паузе.</b> Автоматика ничего не делает с аккаунтами, пока вы не продолжите.
         <button class="btn btn-g" style="width:100%;margin-top:8px" onclick="rehabBulk('resume')">▶ Продолжить восстановление</button></div>` : '');
-    const stuckBtn = (d.stuck||0) > (d.frozen||0)
-      ? `<button class="btn btn-o" style="flex:1" onclick="rehabBulk('restart_stuck')">🔁 Ещё попытка всем застрявшим</button>` : '';
+    // Кнопка живёт по ЧЕСТНОМУ числу с сервера, а не по разнице двух плиток:
+    // заморозку отсекают два признака, и «застрявшие минус замороженные»
+    // показывало кнопку там, где перезапускать было некого.
+    RHB_RESTARTABLE = d.restartable != null ? Number(d.restartable)
+      : Math.max(0, (d.stuck||0) - (d.frozen||0));
+    const stuckBtn = RHB_RESTARTABLE > 0
+      ? `<button class="btn btn-o" style="flex:1" onclick="rehabBulk('restart_stuck')">🔁 Ещё попытка застрявшим (${num(RHB_RESTARTABLE)})</button>` : '';
     const pauseBtn = (!paused && (d.in_progress||0)) ? `<button class="btn btn-o" style="flex:1" onclick="rehabBulk('pause')">⏸ Пауза</button>` : '';
     txt('rehabBulk', (stuckBtn||pauseBtn) ? `<div style="display:flex;gap:8px;padding:0 16px 10px">${stuckBtn}${pauseBtn}</div>` : '');
     txt('m-rehab-val', (d.in_progress||0) ? `${d.in_progress} в работе${(d.stuck||0)?' · '+d.stuck+' ⚠️':''}` : ((d.stuck||0)?`${d.stuck} ждут разбора`:'нет ограниченных'));
@@ -771,7 +790,11 @@ async function rehabAct(accId, action) {
 }
 
 async function rehabBulk(action) {
-  if (action==='restart_stuck' && !await askConfirm('Дать ещё одну попытку всем, кого автоматика отдала на разбор?\nЗамороженные аккаунты не затрагиваются — их обжалуете вы. Аккаунты стартуют вразнобой в течение часа.')) return;
+  if (action==='restart_stuck' && !await askConfirm(
+      (RHB_RESTARTABLE
+        ? `Дать ещё одну попытку ${num(RHB_RESTARTABLE)} ${plural(RHB_RESTARTABLE,'аккаунту','аккаунтам','аккаунтам')}, которых автоматика отдала на разбор?`
+        : 'Дать ещё одну попытку всем, кого автоматика отдала на разбор?')
+      + '\nЗамороженные аккаунты не затрагиваются — их обжалуете вы. Аккаунты стартуют вразнобой в течение часа.')) return;
   if (action==='pause' && !await askConfirm('Поставить всё восстановление на паузу?\nАккаунты останутся в списке, но автоматика ничего с ними не будет делать.')) return;
   try {
     const r = await api(`/api/miniapp/rehab_bulk/${action}`, {method:'POST'});
@@ -1138,7 +1161,7 @@ async function openExpModal() {
   const el = document.getElementById('ec-bot');
   el.innerHTML = '<option value="">Загрузка…</option>';
   try {
-    const d = await api('/api/miniapp/bots');
+    const d = await api('/api/miniapp/bots?limit=' + BOT_PICK_LIMIT);
     const bots = d.bots || d || [];
     el.innerHTML = bots.length
       ? bots.map(b=>`<option value="${b.bot_id}">@${esc(b.username||b.first_name)}</option>`).join('')
@@ -1297,6 +1320,9 @@ function openAdIntelModal(prefill) {
   document.getElementById('adIntelErr').textContent='';
   document.getElementById('adIntelBtn').disabled=false;
   document.getElementById('adIntelBtn').textContent='🚀 Запустить сканирование';
+  // «Разведать все (N)» подставляет найденное пачкой, и она бывает больше
+  // предела: пересчитываем сразу, не дожидаясь правки поля руками.
+  adIntelCountCh();
   document.getElementById('adIntelMbg').classList.add('show');
 }
 
@@ -1308,6 +1334,12 @@ async function submitAdIntelChannel() {
   const raw = document.getElementById('adIntelCh').value.trim();
   const errEl = document.getElementById('adIntelErr');
   if (!raw) { errEl.textContent='Укажите хотя бы один канал'; return; }
+  const list = _adIntelList(raw);
+  if (list.length > AD_INTEL_BATCH) {
+    errEl.textContent = 'За раз — не больше ' + num(AD_INTEL_BATCH)
+      + ' каналов. Сейчас их ' + num(list.length) + '.';
+    return;
+  }
   const btn = document.getElementById('adIntelBtn');
   btn.disabled=true; btn.textContent='Отправляю…';
   try {
@@ -1480,11 +1512,28 @@ async function openRelaySession(sessionId, name, keep) {
         <div style="background:${isOut?'var(--bubble-out)':'var(--bubble-in)'};color:var(--text);border-radius:12px;padding:8px 12px;max-width:85%;font-size:var(--fs-base);word-break:break-word">${esc(m.text)}</div>
         <div style="font-size:var(--fs-xs);color:var(--hint);margin-top:2px">${isOut?'↑ Отправлено':'↓ Получено'} ${ago(m.created_at)}</div>
       </div>`;
-    }).join('') + moreBtn(msgs.length, relTotal, 'openRelaySessionMore()');
+    }).join('') + moreBtn(msgs.length, relTotal, 'openRelaySessionMore()')
+      + `<button class="btn btn-d" style="width:100%;margin-top:12px" onclick="closeRelaySession(${Number(sessionId)})">🗑 Закрыть диалог</button>`;
     // Scroll to bottom
     const el = document.getElementById('relayMsgBody');
     el.scrollTop = el.scrollHeight;
   } catch(e) { txt('relayMsgBody', errHtml(errRu(e), 'retryRelaySession()')); }
+}
+
+// «Закрыть диалог», как в боте: диалог удаляется вместе с перепиской, новое
+// сообщение того же человека откроет новый.
+async function closeRelaySession(sessionId) {
+  if (!await askConfirm('Закрыть диалог? Переписка удалится. Если человек напишет снова, откроется новый диалог.')) return;
+  try {
+    await api('/api/miniapp/relay/session/'+sessionId, {method:'DELETE'});
+    toast('🗑 Диалог закрыт');
+    if (!_RELAY_ARGS || _RELAY_ARGS[0] !== sessionId || STACK.at(-1) !== 's-relaymsgs') return;
+    back();
+    RELAYS_ROWS = RELAYS_ROWS.filter(r => r.id !== sessionId);
+    document.querySelectorAll('#relayList .row').forEach(r => {
+      if ((r.getAttribute('onclick')||'').startsWith('openRelaySession('+sessionId+',')) r.remove();
+    });
+  } catch(e) { toast('⚠️ '+errRu(e,'Не удалось закрыть диалог')); }
 }
 
 // ── API Keys ────────────────────────────────────────────────────
@@ -1529,5 +1578,32 @@ async function submitApiKeyCreate() {
 function copyApiKey() {
   if (_lastApiKey) {
     copyToClipboard(_lastApiKey);
+  }
+}
+
+// Разбор — тот же, что на сервере (`_ad_intel_inputs`): по пробелам, запятым
+// и точкам с запятой, без повторов без учёта регистра. Считать иначе значит
+// обещать не то число, которое проверит сервер.
+function _adIntelList(raw) {
+  const seen = new Set(), out = [];
+  String(raw || '').split(/[\s,;]+/).forEach(x => {
+    const v = x.trim();
+    if (v && !seen.has(v.toLowerCase())) { seen.add(v.toLowerCase()); out.push(v); }
+  });
+  return out;
+}
+
+function adIntelCountCh() {
+  const list = _adIntelList((document.getElementById('adIntelCh')||{}).value);
+  const over = Math.max(0, list.length - AD_INTEL_BATCH);
+  const btn = document.getElementById('adIntelBtn');
+  txt('adIntelCount', !list.length ? ''
+    : over ? 'Каналов в списке: ' + num(list.length) + ' · за раз принимается '
+             + num(AD_INTEL_BATCH) + ', уберите ' + num(over)
+    : 'Каналов в списке: ' + num(list.length));
+  if (btn) {
+    btn.disabled = !!over;
+    btn.textContent = over ? 'Уберите ' + num(over) + ' ' + plural(over, 'канал', 'канала', 'каналов')
+                           : '🚀 Запустить сканирование';
   }
 }

@@ -11,9 +11,10 @@ import random
 from datetime import datetime, timedelta, timezone
 
 import pytest
-
 from services import channel_admin as ca
 from services import channel_brain as cb
+
+from tests.worker_source import worker_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -418,7 +419,7 @@ def test_runner_is_started_and_bot_router_included():
 
 
 def test_mass_publish_records_msg_id_for_statistics():
-    src = open(os.path.join(ROOT, "services", "op_worker.py"), encoding="utf-8").read()
+    src = worker_source()
     i = src.index("content_memory.record_published(")
     assert "msg_id=" in src[i:i + 300]
 

@@ -295,6 +295,19 @@ def _parse_judge(raw: str, n: int) -> tuple[int | None, str]:
     return best - 1, str(d.get("why") or "")[:200]
 
 
+def private_model_ready() -> bool:
+    """Можно ли звать модель с образцами, памятью и перепиской персоны.
+
+    Решение владельца — ai_gateway.DIALOG_AI_EXTERNAL (28.12 «Открыть и их»):
+    при нём внешние модели читают и голос персоны; без него — только локальная."""
+    from services import ai_gateway
+    try:
+        return ai_gateway.dialog_ai_allowed() is True
+    except Exception:  # noqa: BLE001 - fail closed without logging provider details
+        log.warning("persona_voice: модель для персоны недоступна")
+        return False
+
+
 async def pick_best(candidates: list[str], voice: Optional[Voice], *, context: str = "",
                     owner_id: Optional[int] = None, use_judge: bool = False) -> tuple[str, dict]:
     """Лучшая из реплик-кандидатов. Возвращает (текст | '', сведения о выборе).
@@ -307,7 +320,7 @@ async def pick_best(candidates: list[str], voice: Optional[Voice], *, context: s
     if not pool_:
         return "", info
     ranked = rank_locally(pool_)
-    if len(pool_) == 1 or not use_judge:
+    if len(pool_) == 1 or not use_judge or not private_model_ready():
         return ranked[0], info
     from services import ai_gateway
     persona_txt = (voice.prompt if voice else "")[:2500]
@@ -317,9 +330,11 @@ async def pick_best(candidates: list[str], voice: Optional[Voice], *, context: s
         r = await ai_gateway.chat(
             [{"role": "system", "content": _JUDGE_SYSTEM}, {"role": "user", "content": user}],
             task=ai_gateway.TASK_BACKGROUND, owner_id=owner_id, max_tokens=200,
-            temperature=0.1)
-    except Exception as exc:  # noqa: BLE001 - судья необязателен
-        log.warning("persona_voice.pick_best: судья недоступен: %s", exc)
+            temperature=0.1, local_only=not ai_gateway.DIALOG_AI_EXTERNAL)
+    except Exception:  # noqa: BLE001 - судья необязателен
+        log.warning("persona_voice.pick_best: судья недоступен")
+        return ranked[0], info
+    if r.privacy_blocked:
         return ranked[0], info
     idx, why = _parse_judge(r.text or "", len(pool_))
     if idx is None:
@@ -528,47 +543,92 @@ _FACTS_SYSTEM = (
 )
 
 
-async def consolidate(pool, persona_id: int, *, owner_id: Optional[int] = None) -> Optional[str]:
-    """Сжать сказанное персоной в «факты о себе». Возвращает новые факты или None.
+@dataclass(frozen=True)
+class MemoryRebuildResult:
+    state: str
+    facts: str = ""
 
-    Модель — фоновая задача шлюза (сперва бесплатные модели): минута задержки
-    здесь не стоит ничего. Время пересборки ставится и тогда, когда фактов не
-    нашлось, иначе каждая следующая реплика звала бы модель заново."""
+
+def _memory_local_model_ready() -> bool:
     from services import ai_gateway
     try:
-        p = await _pe.get_persona_by_id(pool, int(persona_id))
-        if p is None or not p.memory_enabled:
-            return None
-        said = await recent_statements(pool, int(persona_id), limit=CONSOLIDATE_WINDOW)
-    except Exception as exc:  # noqa: BLE001
-        log.warning("persona_voice.consolidate persona=%s: %s", persona_id, exc)
-        return None
+        return ai_gateway.local_model_available() is True
+    except Exception:  # noqa: BLE001 - fail closed, no raw diagnostics
+        log.warning("persona_voice: локальная обработка памяти недоступна")
+        return False
+
+
+async def consolidate(pool, persona_id: int, *, owner_id: Optional[int] = None) -> Optional[str]:
+    """Background compatibility: return facts only after a confirmed rebuild."""
+    result = await consolidate_detailed(pool, persona_id, owner_id=owner_id)
+    return result.facts if result.state == "done" else None
+
+
+async def consolidate_detailed(pool, persona_id: int, *,
+                               owner_id: Optional[int] = None) -> MemoryRebuildResult:
+    """Rebuild memory facts; where the owner keeps dialogs local, only in the verified local model."""
+    if type(owner_id) is not int or owner_id <= 0:
+        return MemoryRebuildResult("not_found")
+    from services import ai_gateway
+    # Решение владельца (ai_gateway.DIALOG_AI_EXTERNAL; 01.01.2027 «Вернуть ИИ»):
+    # при True память пересобирает модель шлюза, при False только локальная.
+    if not ai_gateway.DIALOG_AI_EXTERNAL and not _memory_local_model_ready():
+        return MemoryRebuildResult("unavailable")
+    try:
+        p = await pool.fetchrow(
+            "SELECT persona_name, self_facts FROM persona_profiles "
+            "WHERE id=$1 AND owner_id=$2 AND memory_enabled IS TRUE", int(persona_id), owner_id)
+        if p is None:
+            return MemoryRebuildResult("not_found")
+        rows = await pool.fetch(
+            "SELECT content FROM persona_memory WHERE persona_id=$1 AND owner_id=$2 "
+            "AND content IS NOT NULL AND content <> '' "
+            "ORDER BY created_at DESC, id DESC LIMIT $3",
+            int(persona_id), owner_id, CONSOLIDATE_WINDOW)
+        said = [str(r["content"]) for r in reversed(rows)]
+    except Exception:  # noqa: BLE001
+        log.warning("persona_voice.consolidate: память не прочитана")
+        return MemoryRebuildResult("failed")
     if not said:
-        return None
-    user = ("Персонаж: " + p.name + "\nПрежние факты: " + (p.self_facts or "нет")
+        return MemoryRebuildResult("no_material")
+    user = ("Персонаж: " + p["persona_name"] + "\nПрежние факты: " + (p["self_facts"] or "нет")
             + "\nСообщения:\n" + "\n".join(f"- {t[:300]}" for t in said))
-    r = await ai_gateway.chat(
-        [{"role": "system", "content": _FACTS_SYSTEM}, {"role": "user", "content": user}],
-        task=ai_gateway.TASK_BACKGROUND, owner_id=owner_id or p.owner_id,
-        max_tokens=400, temperature=0.2)
+    try:
+        r = await ai_gateway.chat(
+            [{"role": "system", "content": _FACTS_SYSTEM}, {"role": "user", "content": user}],
+            task=ai_gateway.TASK_BACKGROUND, owner_id=owner_id,
+            max_tokens=400, temperature=0.2, local_only=not ai_gateway.DIALOG_AI_EXTERNAL)
+    except Exception:  # noqa: BLE001
+        log.warning("persona_voice.consolidate: локальная модель недоступна")
+        return MemoryRebuildResult("failed")
+    if r.privacy_blocked:
+        return MemoryRebuildResult("unavailable")
     facts = " ".join((r.text or "").split()).strip(' "«»')
-    if facts.upper().rstrip(".") in ("НЕТ", "NONE") or not r.text:
+    if not facts:
+        return MemoryRebuildResult("failed")
+    if facts.upper().rstrip(".") in ("НЕТ", "NONE"):
         facts = ""
     facts = facts[:SELF_FACTS_MAX]
     try:
-        await pool.execute(
-            "UPDATE persona_profiles SET self_facts = CASE WHEN $2 = '' THEN self_facts "
-            "ELSE $2 END, self_facts_at = NOW() WHERE id = $1",
-            int(persona_id), facts)
-        await pool.execute(
-            "DELETE FROM persona_memory WHERE persona_id = $1 AND id NOT IN ("
-            "SELECT id FROM persona_memory WHERE persona_id = $1 "
-            "ORDER BY created_at DESC, id DESC LIMIT $2)",
-            int(persona_id), MEMORY_KEEP)
-    except Exception as exc:  # noqa: BLE001
-        log.warning("persona_voice.consolidate persona=%s: не записано: %s", persona_id, exc)
-        return None
-    return facts or None
+        # The previous retention limit applies only to a confirmed local result.
+        # Roll back the marker if the paired retention write fails.
+        async with pool.acquire() as con, con.transaction():
+            saved = await con.fetchval(
+                "UPDATE persona_profiles SET self_facts = CASE WHEN $2 = '' THEN self_facts "
+                "ELSE $2 END, self_facts_at = NOW() "
+                "WHERE id=$1 AND owner_id=$3 AND memory_enabled IS TRUE RETURNING id",
+                int(persona_id), facts, owner_id)
+            if not saved:
+                return MemoryRebuildResult("failed")
+            await con.execute(
+                "DELETE FROM persona_memory WHERE persona_id=$1 AND owner_id=$3 AND id NOT IN ("
+                "SELECT id FROM persona_memory WHERE persona_id=$1 AND owner_id=$3 "
+                "ORDER BY created_at DESC, id DESC LIMIT $2)",
+                int(persona_id), MEMORY_KEEP, owner_id)
+    except Exception:  # noqa: BLE001
+        log.warning("persona_voice.consolidate: результат не записан")
+        return MemoryRebuildResult("failed")
+    return MemoryRebuildResult("done", facts) if facts else MemoryRebuildResult("no_facts")
 
 
 async def memory_view(pool, persona_id: int, owner_id: int, *, limit: int = 30) -> Optional[dict[str, Any]]:
@@ -734,14 +794,20 @@ async def note_peer(pool, voice: Optional[Voice], peer_id: int, peer_name: str,
 
 async def consolidate_peer(pool, persona_id: int, peer_id: int, *,
                            owner_id: Optional[int] = None) -> str:
-    """Пересобрать заметку о собеседнике. Возвращает заметку ('' — не вышло;
-    прежняя заметка тогда остаётся)."""
+    """Update the owner's peer note only after a confirmed model result."""
+    from services import ai_gateway
+    if type(owner_id) is not int or owner_id <= 0:
+        return ""
+    if not ai_gateway.DIALOG_AI_EXTERNAL and not _memory_local_model_ready():
+        return ""
     try:
         row = await pool.fetchrow(
-            "SELECT notes, lines, exchanges, peer_name FROM persona_peers "
-            "WHERE persona_id=$1 AND peer_tg_id=$2", int(persona_id), int(peer_id))
-    except Exception as exc:  # noqa: BLE001
-        log.warning("persona_voice.consolidate_peer: %s", exc)
+            "SELECT pp.notes, pp.lines, pp.exchanges, pp.peer_name FROM persona_peers pp "
+            "JOIN persona_profiles p ON p.id=pp.persona_id AND p.owner_id=pp.owner_id "
+            "WHERE pp.persona_id=$1 AND pp.peer_tg_id=$2 AND pp.owner_id=$3 "
+            "AND p.memory_enabled IS TRUE", int(persona_id), int(peer_id), owner_id)
+    except Exception:  # noqa: BLE001
+        log.warning("persona_voice.consolidate_peer: память не прочитана")
         return ""
     if not row or not (row["lines"] or []):
         return ""
@@ -749,19 +815,27 @@ async def consolidate_peer(pool, persona_id: int, peer_id: int, *,
     user = ("Прежняя заметка: " + ((row["notes"] or "").strip() or "нет")
             + f"\nИмя в Telegram: {row['peer_name'] or 'не указано'}"
             + "\nПоследние реплики:\n" + "\n".join(str(x) for x in row["lines"]))
-    r = await ai_gateway.chat(
-        [{"role": "system", "content": _PEER_SYSTEM}, {"role": "user", "content": user}],
-        task=ai_gateway.TASK_BACKGROUND, owner_id=owner_id, max_tokens=250,
-        temperature=0.2)
+    try:
+        r = await ai_gateway.chat(
+            [{"role": "system", "content": _PEER_SYSTEM}, {"role": "user", "content": user}],
+            task=ai_gateway.TASK_BACKGROUND, owner_id=owner_id, max_tokens=250,
+            temperature=0.2, local_only=not ai_gateway.DIALOG_AI_EXTERNAL)
+    except Exception:  # noqa: BLE001
+        log.warning("persona_voice.consolidate_peer: локальная модель недоступна")
+        return ""
+    if r.privacy_blocked:
+        return ""
     notes = " ".join((r.text or "").split())[:PEER_NOTES_MAX]
     if not notes:
         return ""
     try:
-        await pool.execute(
+        saved = await pool.fetchval(
             "UPDATE persona_peers SET notes=$3, notes_at=NOW(), notes_exchanges=$4 "
-            "WHERE persona_id=$1 AND peer_tg_id=$2",
-            int(persona_id), int(peer_id), notes, int(row["exchanges"]))
-    except Exception as exc:  # noqa: BLE001
-        log.warning("persona_voice.consolidate_peer write: %s", exc)
+            "WHERE persona_id=$1 AND peer_tg_id=$2 AND owner_id=$5 AND EXISTS ("
+            "SELECT 1 FROM persona_profiles WHERE id=$1 AND owner_id=$5 "
+            "AND memory_enabled IS TRUE) RETURNING id",
+            int(persona_id), int(peer_id), notes, int(row["exchanges"]), owner_id)
+    except Exception:  # noqa: BLE001
+        log.warning("persona_voice.consolidate_peer: результат не записан")
         return ""
-    return notes
+    return notes if saved else ""

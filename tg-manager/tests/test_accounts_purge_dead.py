@@ -1,11 +1,4 @@
-"""Быстрое удаление невоскрешаемых аккаунтов (бан/деактивация/отозванная сессия).
-
-mini_app_api не импортируется в песочнице — проверяем на уровне исходников:
-1. Бэкенд: фильтр `dead` = banned/deactivated/session_expired; stats-счётчик dead;
-   масс-операция `delete` (жёсткое удаление, скоуп owner/admin).
-2. Фронт: KPI «Мёртвые», кнопка «Удалить мёртвые», delete в runAccMass +
-   confirm, purgeDeadAccounts(). Конфликт (cooldown) в dead НЕ входит.
-"""
+"""Фильтр диагностики не предоставляет удаление актуального среза."""
 from __future__ import annotations
 
 import os
@@ -34,12 +27,12 @@ def test_backend_stats_has_dead():
     assert "IN ('banned','deactivated','session_expired')) AS dead" in api
 
 
-def test_frontend_has_dead_kpi_and_purge():
+def test_frontend_keeps_dead_kpi_but_not_purge_by_filter():
     ui = miniapp_source()
     assert "filterAcc('dead'" in ui
     assert 'id="kpi-dead"' in ui
-    assert "function purgeDeadAccounts" in ui
-    assert 'id="purgeDeadBtn"' in ui
+    assert "function purgeDeadAccounts" not in ui
+    assert 'id="purgeDeadBtn"' not in ui
     # delete-путь в масс-действиях + подтверждение необратимости
     assert "runAccMass('delete')" in ui
     assert "op==='delete'" in ui

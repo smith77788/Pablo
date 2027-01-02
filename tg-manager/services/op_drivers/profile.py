@@ -9,6 +9,64 @@ from __future__ import annotations
 import asyncio
 import asyncpg
 
+from services import outcome_codes as _outcomes
+
+
+def account_target(acc: dict) -> str:
+    """Аккаунт как цель журнала операции: имя и номер. ЧИСТАЯ.
+
+    Номер обязателен: два аккаунта с одним именем — две цели, а не одна.
+    """
+    name = " ".join(str(acc.get("first_name") or acc.get("phone") or "").split())[:60]
+    return f"{name} · #{acc['id']}" if name else f"Аккаунт #{acc['id']}"
+
+
+def account_outcome_row(op_id: int, step: int, acc: dict, ok: bool,
+                        message: str, skipped: bool = False) -> tuple:
+    """(op_id, step, target, status, message, acc_id, outcome) по аккаунту. ЧИСТАЯ.
+
+    Текст берётся из строки итога исполнителя: без эмодзи и разметки, код
+    ошибки — по тексту (пауза Telegram, бан и т. п.).
+    """
+    import html as _html
+    import re as _re
+
+    text = _html.unescape(_re.sub(r"<[^>]+>", "", str(message or "")))
+    text = " ".join(text.lstrip("✅❌⏳⚠️ ").split())[:300] or ("готово" if ok else "ошибка")
+    if ok:
+        return (int(op_id), int(step), account_target(acc), "ok", text,
+                int(acc["id"]), _outcomes.OK)
+    if skipped:
+        # Аккаунт сознательно не тронут (карантин и т. п.) — не ошибка.
+        return (int(op_id), int(step), account_target(acc), "skip", text,
+                int(acc["id"]), _outcomes.NOT_DUE)
+    low = text.lower()
+    code = (_outcomes.FLOOD_WAIT if "flood" in low
+            else _outcomes.classify_message(text))
+    return (int(op_id), int(step), account_target(acc), "error", text,
+            int(acc["id"]), code)
+
+
+def import_outcome_message(kind: str, imported: int, own: int, foreign: int) -> str:
+    """Итог импорта по аккаунту: сколько своих добавлено, сколько чужих пропущено."""
+    parts = [f"добавлено {kind}: {imported}"]
+    if own > imported:
+        parts.append(f"отключены в Infragram: {own - imported}")
+    if foreign:
+        parts.append(f"чужих пропущено: {foreign}")
+    return ", ".join(parts)
+
+
+async def _journal_account_outcome(pool, op_id: int, step: int, acc: dict, *,
+                                   ok: bool, message: str, skipped: bool = False) -> None:
+    """Итог по аккаунту — строкой журнала операции, громко (повтор и счётчик)."""
+    await _w._journal_write(
+        pool,
+        "INSERT INTO operation_log(op_id, step_num, target, status, message, acc_id, outcome) "
+        "VALUES($1,$2,$3,$4,$5,$6,$7)",
+        *account_outcome_row(op_id, step, acc, ok, message, skipped),
+        log_ctx=f"[op={op_id} acc={acc.get('id')}]", where="account_outcome")
+
 
 async def _exec_bulk_update_profile(
     pool: asyncpg.Pool, bot: _w.Bot, op_id: int, owner_id: int, params: dict
@@ -69,6 +127,7 @@ async def _exec_bulk_update_profile(
             # уже уходили (жалоба владельца: публикация/«Каналы (about)» падали).
             label = _html.escape(str(acc.get("first_name") or acc.get("phone") or acc["id"]))
             actual_value = f"{value}{i + 1}" if field == "username" else value
+            _ok_before, _err_before = len(ok_list), len(err_list)
 
             try:
                 if field == "username":
@@ -113,6 +172,15 @@ async def _exec_bulk_update_profile(
                 raise
             except Exception as e:
                 err_list.append(f"❌ {label}: {str(e)[:50]}")
+
+            # Журнал операции: аккаунт — цель и исполнитель. Без строки на
+            # аккаунт карточка показывала «по журналу 0» и пустые вкладки.
+            await _journal_account_outcome(
+                pool, op_id, i + 1, acc,
+                ok=len(ok_list) > _ok_before,
+                message=(ok_list[-1] if len(ok_list) > _ok_before
+                         else err_list[-1] if len(err_list) > _err_before
+                         else "без ответа"))
 
             await _w._safe_execute(
                     pool,"UPDATE operation_queue SET done_items=done_items+1 WHERE id=$1", op_id)
@@ -252,8 +320,8 @@ async def _exec_bulk_set_profile(
                     fail_count += 1
                     await _w._journal_write(
                         pool,
-                        "INSERT INTO operation_log(op_id, step_num, target, status, message) VALUES($1,$2,$3,'error',$4)",
-                        op_id, idx, _key, "Пароль не удалось сохранить — ставить его не стали",
+                        "INSERT INTO operation_log(op_id, step_num, target, status, message, outcome) VALUES($1,$2,$3,'error',$4,$5)",
+                        op_id, idx, _key, "Пароль не удалось сохранить — ставить его не стали", _outcomes.classify_message("Пароль не удалось сохранить — ставить его не стали"),
                         log_ctx=f" op={op_id}", where="bulk_set_profile",
                     )
                     await _w._safe_execute(
@@ -290,8 +358,8 @@ async def _exec_bulk_set_profile(
                 fail_count += 1
                 await _w._journal_write(
                     pool,
-                    "INSERT INTO operation_log(op_id, step_num, target, status, message) VALUES($1,$2,$3,'error',$4)",
-                    op_id, idx, _key, (res.get("error") or "")[:200],
+                    "INSERT INTO operation_log(op_id, step_num, target, status, message, outcome) VALUES($1,$2,$3,'error',$4,$5)",
+                    op_id, idx, _key, (_jm := (res.get("error") or "")[:200]), _outcomes.classify_message(_jm),
                     log_ctx=f" op={op_id}", where="bulk_set_profile",
                 )
         except Exception as exc:

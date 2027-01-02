@@ -25,6 +25,8 @@ from __future__ import annotations
 import os
 import re
 
+from tests.worker_source import worker_source
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
@@ -43,7 +45,7 @@ def _fn(src: str, name: str) -> str:
 
 def test_success_and_failure_log_the_same_target_key():
     """Иначе «уже опубликовано» нечем сопоставить с «упало»."""
-    body = _fn(_read("services/op_worker.py"), "_exec_mass_publish")
+    body = _fn(worker_source(), "_exec_mass_publish")
     inserts = re.findall(
         r"INSERT INTO operation_log\(op_id, step_num, target, status[^)]*\)"
         r".*?\n(?:.*?\n)*?\s*op_id,\s*\n?\s*idx,\s*\n?\s*([^,\n]+),",
@@ -58,15 +60,16 @@ def test_success_and_failure_log_the_same_target_key():
 
 def test_channel_title_is_kept_for_humans():
     """Читаемость не приносим в жертву: заголовок переезжает в message."""
-    body = _fn(_read("services/op_worker.py"), "_exec_mass_publish")
-    assert "VALUES($1,$2,$3,'ok',$4)" in body
+    body = _fn(worker_source(), "_exec_mass_publish")
+    # R3: строка пишет и код итога, поэтому параметров стало на один больше.
+    assert "VALUES($1,$2,$3,'ok',$4,$5)" in body
     assert "_ch_title" in body
 
 
 # ── Идемпотентность автоматического повтора ──────────────────────────────────
 
 def test_helper_reads_only_successful_steps():
-    ow = _read("services/op_worker.py")
+    ow = worker_source()
     body = _fn(ow, "completed_targets")
     assert "status='ok'" in body, "уже-сделанными считаются только успешные шаги"
     # Скоуп сохраняется, но теперь он — ЦЕПОЧКА повторов: у операции,
@@ -83,7 +86,7 @@ def test_helper_reads_only_successful_steps():
 
 
 def test_mass_publish_skips_already_published_channels():
-    body = _fn(_read("services/op_worker.py"), "_exec_mass_publish")
+    body = _fn(worker_source(), "_exec_mass_publish")
     assert "_already_published = await completed_targets(pool, op_id)" in body, (
         "повтор обязан знать, куда пост уже ушёл"
     )
@@ -98,7 +101,7 @@ def test_mass_publish_skips_already_published_channels():
 
 def test_skipped_channel_counts_as_success():
     """Иначе повтор отчитается «1 из 60» на уже выполненной работе."""
-    body = _fn(_read("services/op_worker.py"), "_exec_mass_publish")
+    body = _fn(worker_source(), "_exec_mass_publish")
     skip = body[body.index('if str(dialog["id"]) in _already_published:'):]
     skip = skip[:skip.index("continue")]
     assert "ok_count += 1" in skip, "пропущенный канал — это достигнутая цель"
@@ -108,7 +111,7 @@ def test_skipped_channel_counts_as_success():
 
 def test_first_run_behaviour_is_unchanged():
     """На первом прогоне журнал пуст — множество пустое, ничего не пропускается."""
-    body = _fn(_read("services/op_worker.py"), "completed_targets")
+    body = _fn(worker_source(), "completed_targets")
     # Главное здесь не менялось: сбой чтения НИКОГДА не выдаёт цель за
     # сделанную, иначе сбой БД тихо отменил бы публикацию. Чем он теперь
     # отвечает — не пустым множеством, а отказом: пустое означало «ничего не

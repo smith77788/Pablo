@@ -40,9 +40,39 @@ def test_channel_detail_returns_posts_published():
 def test_frontend_shows_posts_published():
     html = miniapp_source()
     assert "d.posts_published" in html
-    assert "Публикаций через нас" in html
+    assert "Успешных записей о публикациях" in html
 
 
 def test_channel_service_no_longer_marked_orphan():
     src = open(os.path.join(ROOT, "services", "channel_service.py"), encoding="utf-8").read()
     assert "СТАТУС: НЕ ПОДКЛЮЧЁН" not in src
+
+
+def test_channel_stats_unknown_on_failed_or_invalid_count(caplog):
+    from unittest.mock import AsyncMock
+    import logging
+
+    async def run():
+        row = {"title": "T", "username": "u", "added_at": None}
+        for result in (OSError("fixture private storage error"), None, {}, {"cnt": None},
+                       {"cnt": False}, {"cnt": -1}, {"cnt": "0"}):
+            pool = AsyncMock()
+            pool.fetchrow.side_effect = [row, result]
+            res = await channel_service.get_channel_stats(pool, 1, 1)
+            assert res["posts_published"] is None, repr(result)
+        for n in (0, 12):
+            pool = _FakePool(row=row, count=n)
+            assert (await channel_service.get_channel_stats(pool, 1, 1))["posts_published"] == n
+
+    with caplog.at_level(logging.WARNING):
+        asyncio.run(run())
+    assert "fixture private storage error" not in caplog.text
+
+
+def test_channel_stats_missing_owner_row_never_reads_journal():
+    from unittest.mock import AsyncMock
+
+    pool = AsyncMock()
+    pool.fetchrow.return_value = None
+    assert asyncio.run(channel_service.get_channel_stats(pool, 1, 1))["posts_published"] is None
+    assert pool.fetchrow.await_count == 1

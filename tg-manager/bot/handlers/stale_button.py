@@ -45,13 +45,17 @@ WRONG_STEP_TEXT = (
 
 
 @router.message(F.chat.type == "private")
-async def msg_wrong_step(message: Message, state: FSMContext) -> None:
+async def msg_wrong_step(message: Message, state: FSMContext, pool=None) -> None:
     """Текст посреди шага, который ждёт нажатия (выбор аккаунта, тип,
     подтверждение), не брал никто: в таком шаге 87 состояний диалога, и
     человек, написавший ответ словами, не получал ничего. Сюда доходит только
     то, что не разобрал ни один обработчик. Без активного шага молчим, как и
     раньше: там это обычный текст, а не ответ на вопрос."""
     if await state.get_state() is None:
+        # Вопрос словами без шага: новичку отвечает менеджер Infragram, если
+        # агент включён (services/platform_agent). Иначе — молчим, как раньше.
+        from bot.handlers.platform_sales import answer_newcomer
+        await answer_newcomer(message, pool)
         return
     try:
         await message.answer(WRONG_STEP_TEXT, reply_markup=cancel_kb())

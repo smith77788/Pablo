@@ -23,8 +23,9 @@ from aiohttp import web
 
 def setup_routes(app: web.Application, pool) -> None:
     """Зарегистрировать маршруты флота на приложении мини-аппа."""
+    from services import owner_reason as _owner_reason
     from services.mini_app_api import (
-        _INTERNAL_ERROR, _err, _get_uid, _json_resp, _list_limit, _list_offset,
+        _err, _get_uid, _json_resp, _list_limit, _list_offset,
         _page_meta, log,
     )
     from services.security import validate_string
@@ -75,9 +76,10 @@ def setup_routes(app: web.Application, pool) -> None:
             return _json_resp(await fleet_doctor.diagnose(pool, uid))
         except fleet_doctor.FleetSnapshotUnavailable:
             return fleet_snapshot_unavailable()
-        except Exception:
+        except Exception as exc:
             log.exception("fleet_diagnose uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(
+                exc, fallback="Не удалось поставить диагноз флоту.")
 
     async def fleet_diagnose_blocked(request: web.Request) -> web.Response:
         """Какие именно аккаунты отсеялись на шаге воронки — и чем они больны.
@@ -140,9 +142,10 @@ def setup_routes(app: web.Application, pool) -> None:
             from services import fleet_maintenance
             return _json_resp(await fleet_maintenance.sweep_fleet(
                 pool, uid, delete=want_delete, preview=preview))
-        except Exception:
+        except Exception as exc:
             log.exception("fleet_sweep uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(
+                exc, fallback="Чистка флота не выполнена.")
 
     async def fleet_governor_status(request: web.Request) -> web.Response:
         """Состояние глобального губернатора темпа: уровень, множитель, причина."""
@@ -152,9 +155,10 @@ def setup_routes(app: web.Application, pool) -> None:
         try:
             from services import fleet_governor
             return _json_resp(await fleet_governor.status(pool, uid))
-        except Exception:
+        except Exception as exc:
             log.exception("fleet_governor_status uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(
+                exc, fallback="Не удалось прочитать режим бережной работы.")
 
     async def fleet_warnings(request: web.Request) -> web.Response:
         """Мягкие предупреждения перед массовой операцией.
@@ -254,9 +258,10 @@ def setup_routes(app: web.Application, pool) -> None:
                 "limited": limited,
                 "page": _page_meta(offset, limit, len(page), total),
             })
-        except Exception:
+        except Exception as exc:
             log.exception("fleet_pulse uid=%s", uid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(
+                exc, fallback="Не удалось прочитать пульс парка.")
 
     async def fleet_safety(request: web.Request) -> web.Response:
         """Настройки защиты от банов: прочитать (GET) или сохранить (POST).
@@ -302,9 +307,10 @@ def setup_routes(app: web.Application, pool) -> None:
                 await fleet_governor.set_careful_mode(
                     pool, uid, body["careful"], strength=strength, daily_dm_cap=cap,
                     radar=radar, warm_paths=warm, camouflage=camo)
-            except Exception:
+            except Exception as exc:
                 log.exception("fleet_safety set uid=%s", uid)
-                return _err(_INTERNAL_ERROR, 500)
+                return _owner_reason.response(
+                    exc, fallback="Режим бережной работы не сохранён.")
         out = await fleet_governor.safety_settings(pool, uid)
         out["multiplier"] = out.get("careful_mult", fleet_governor.CAREFUL_MULT)
         out["daily_dm_cap_max"] = fleet_governor.DAILY_DM_CAP_MAX

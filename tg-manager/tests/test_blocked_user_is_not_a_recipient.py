@@ -32,8 +32,9 @@ import asyncio
 import inspect
 
 import pytest
-
 from database import db
+
+from tests.worker_source import worker_source
 
 
 def _run(coro):
@@ -219,11 +220,9 @@ def test_direct_messages_skip_blocked():
 
 def test_network_broadcast_skips_blocked():
     """Рассылка по всей сети ботов — два отбора: все и по языку."""
-    import pathlib
 
-    from services import op_worker
 
-    src = pathlib.Path(op_worker.__file__).read_text()
+    src = worker_source()  # ядро и драйверы (R7)
     picks = [
         line for line in src.splitlines()
         if "SELECT user_id FROM bot_users" in line

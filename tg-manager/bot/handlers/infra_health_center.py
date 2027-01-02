@@ -26,6 +26,7 @@ from bot.callbacks import InfraHCCb
 from bot.utils.op_helpers import safe_edit
 from services.logger import log_exc_swallow
 from bot.utils.op_helpers import safe_answer
+from services.owner_time import when as _at
 
 log = logging.getLogger(__name__)
 router = Router()
@@ -211,7 +212,7 @@ async def cb_hc_anomalies(
         detected = ""
         if a.get("detected_at"):
             detected = (
-                a["detected_at"].strftime("%d.%m %H:%M")
+                _at(a["detected_at"])
                 if hasattr(a["detected_at"], "strftime")
                 else ""
             )
@@ -303,7 +304,7 @@ async def cb_hc_recoveries(
         created = ""
         if ev.get("created_at"):
             created = (
-                ev["created_at"].strftime("%d.%m %H:%M")
+                _at(ev["created_at"])
                 if hasattr(ev["created_at"], "strftime")
                 else ""
             )
@@ -349,7 +350,7 @@ async def cb_hc_run_recovery(
         from services import recovery_engine
 
         # Запустить recovery engine для этого пользователя
-        actions = await recovery_engine._recover_owner(pool, None, owner_id, report_trigger="manual")
+        actions = await recovery_engine.recover_now(pool, owner_id)
         success = [a for a in actions if a.status == "success"]
         skipped = [a for a in actions if a.status == "skipped"]
         observed = [a for a in actions if a.status == "observed"]
@@ -447,7 +448,7 @@ async def cb_hc_health_trend(
         # Последние 6 снапшотов
         for r in rows[-6:]:
             ts = (
-                r["snapshot_at"].strftime("%H:%M")
+                _at(r["snapshot_at"], "%H:%M")
                 if hasattr(r["snapshot_at"], "strftime")
                 else ""
             )

@@ -681,3 +681,18 @@ def pytest_ignore_collect(collection_path, config):
             and collection_path.parent.name == "tests"):
         return name not in _SHARD_FILES or None
     return None
+
+
+@pytest.fixture(autouse=True)
+def _reset_farm_ai_pace():
+    """Шаг запросов фермы к ИИ (services/llm_share._FARM_PACE) — процессное
+    состояние: без сброса второй тест подряд с запросом фермы получал отказ
+    «следующий позже» от соседа, а не от своего кода."""
+    import sys as _sys
+    m = _sys.modules.get("services.llm_share")
+    if m is not None and hasattr(m, "_FARM_PACE"):
+        m._FARM_PACE["next"] = 0.0
+    yield
+    m = _sys.modules.get("services.llm_share")
+    if m is not None and hasattr(m, "_FARM_PACE"):
+        m._FARM_PACE["next"] = 0.0

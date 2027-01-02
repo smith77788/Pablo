@@ -24,12 +24,13 @@ import os
 
 import pytest
 
+from tests.worker_source import worker_source
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 def _op_worker_src() -> str:
-    with open(os.path.join(ROOT, "services", "op_worker.py"), encoding="utf-8") as f:
-        return f.read()
+    return worker_source()  # ядро и драйверы (R7)
 
 
 # ── Рекуррентные операции ────────────────────────────────────────────────────

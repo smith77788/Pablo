@@ -19,12 +19,12 @@ from __future__ import annotations
 
 import ast
 import asyncio
-import inspect
 
 import pytest
-
 from services import contact_opt_out as coo
 from services.op_errors import _classify_op_error
+
+from tests.worker_source import worker_source
 
 
 class _Pool:
@@ -78,7 +78,7 @@ def test_a_single_blip_is_healed():
 
 
 @pytest.mark.parametrize("module,func", [
-    ("services/op_worker.py", "_exec_bulk_dm_adhoc"),
+    ("services/op_drivers/broadcast.py", "_exec_bulk_dm_adhoc"),  # R7: исполнитель в драйвере
     ("services/op_worker.py", "_exec_mass_invite"),
     ("services/dm_engine.py", "run_campaign"),
 ])
@@ -116,9 +116,8 @@ def test_the_refusal_is_not_swallowed_by_the_campaign_wrapper():
     Границы берём по AST: окно фиксированной длины промахнулось бы от любой
     правки рядом, и отрицательная проверка стала бы правдой сама собой.
     """
-    from services import op_worker
 
-    src = inspect.getsource(op_worker)
+    src = worker_source()  # ядро и драйверы (R7)
     tree = ast.parse(src)
     fn = next(n for n in ast.walk(tree)
               if isinstance(n, (ast.AsyncFunctionDef, ast.FunctionDef))

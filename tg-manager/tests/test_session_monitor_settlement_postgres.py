@@ -173,6 +173,14 @@ async def test_periodic_monitor_settles_only_its_current_observation(monkeypatch
                 return await execute(conn, query, *args, **kwargs)
 
             monkeypatch.setattr(asyncpg.Connection, "execute", fail_enrichment)
+        # The monitor's admission reads op_worker globals; another test in the
+        # same CI shard can leave them set (shutdown, held or uncertain leases).
+        monkeypatch.setattr(worker, "_shutting_down", False)
+        monkeypatch.setattr(worker, "_accounts_in_use", set())
+        monkeypatch.setattr(worker, "_daily_provisional_leases", {})
+        monkeypatch.setattr(worker, "_daily_releases_in_flight", {})
+        monkeypatch.setattr(worker, "_daily_uncertain_releases", set())
+        monkeypatch.setattr(worker, "_daily_uncertain_release_overflow", False)
         worker.init_op_worker_pool(pool)
         hidden = await _sweep_only(pool, aid)
         try:

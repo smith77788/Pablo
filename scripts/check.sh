@@ -5,10 +5,15 @@
 #
 # This is the "before push" set from tg-manager/CLAUDE.md: quality gate, ruff names, Mini App JS syntax, every
 # ratchet (tests/test_no_*.py, tests/test_every_*.py, test_stop_reaches_every_executor_loop.py) and the tests
-# for what this branch changed. About 3-4 minutes. The full suite (~20 min, with Postgres) stays in tests.yml.
+# for what this branch changed. The full suite (~20 min, with Postgres) stays in tests.yml.
 #
 #   bash scripts/check.sh                      # changes vs the deploy branch and uncommitted ones
 #   CHECK_BASE=origin/some-branch bash scripts/check.sh
+#   CHECK_PART=2/5 bash scripts/check.sh       # one part of the selected tests (check.yml runs them in parallel)
+#   bash scripts/check.sh --parts              # JSON list of the parts this branch needs: ["1/5", ...]
+#
+# A change to a widely used file (mini_app_api.py, index.html, account_manager.py) selects most of the suite: 877
+# files, about an hour in one process. Such a run hit the CI time limit, so CI splits the selection, never trims it.
 DEFAULT_BASE=origin/claude/telegram-bot-services-xfAh6
 set -u
 cd "$(dirname "$0")/.." || exit 1
@@ -37,6 +42,27 @@ changed_files() {
     git diff --name-only HEAD 2>/dev/null; git ls-files --others --exclude-standard 2>/dev/null; } | sort -u
 }
 
+# Test files this branch must run, one per line: every ratchet + the tests that mention a changed file.
+selected_tests() {  # run from tg-manager/
+  local tests f stem parent pattern t
+  tests=(tests/test_no_*.py tests/test_every_*.py tests/test_stop_reaches_every_executor_loop.py)
+  for f in $changed; do
+    case "$f" in tg-manager/*) f=${f#tg-manager/} ;; *) continue ;; esac
+    [ -f "$f" ] || continue
+    case "$f" in tests/*test_*.py) tests+=("$f"); continue ;; esac
+    case "$f" in *.md|docs/*) continue ;; esac   # docs are mentioned in comments everywhere; they select no tests
+    stem=$(basename "$f"); stem=${stem%.py}; parent=$(basename "$(dirname "$f")")
+    [ "$stem" = "__init__" ] && continue
+    if [[ "$f" == *.py ]]; then
+      pattern="${parent}(\.|[[:space:]]+import[[:space:]]+)${stem}\b"
+    else
+      pattern=$(basename "$f" | sed 's/[.]/\\./g')
+    fi
+    while IFS= read -r t; do tests+=("$t"); done < <(grep -rlE "$pattern" tests --include='test_*.py' 2>/dev/null)
+  done
+  printf '%s\n' "${tests[@]}" | sort -u
+}
+
 finish() {
   if [ ${#failed[@]} -gt 0 ]; then
     echo "CHECK FAILED: ${failed[*]}"
@@ -45,19 +71,26 @@ finish() {
   echo "CHECK PASSED"
 }
 
+if [ "${1:-}" = "--parts" ]; then
+  changed=$(changed_files)
+  cd tg-manager || exit 1
+  selected_tests | python3 -m tests.sharding --parts
+  exit $?
+fi
+
 root=$PWD
 # ---- dependencies: the same set CI installs (tests.yml), only when something is missing
 PY=python3
 command -v python3.12 >/dev/null 2>&1 && PY=python3.12
 [ -x .venv/bin/python ] && PY=$root/.venv/bin/python
-if ! "$PY" -c "import aiogram, asyncpg, aiohttp, pytest_asyncio, Crypto, docx, openpyxl, jsonschema" >/dev/null 2>&1; then
+if ! "$PY" -c "import aiogram, asyncpg, aiohttp, pytest_asyncio, Crypto, docx, openpyxl, jsonschema, av" >/dev/null 2>&1; then
   if [ ! -x .venv/bin/python ] && [ -z "${CI:-}" ] && [ -z "${VIRTUAL_ENV:-}" ]; then
     "$PY" -m venv .venv >/dev/null 2>&1 && PY=$root/.venv/bin/python
   fi
   echo "....  installing the CI dependency set"
   if ! "$PY" -m pip install -q "aiogram==3.34.0" "asyncpg==0.29.0" "aiohttp==3.14.5" openai anthropic \
       python-dotenv openpyxl pypdf python-docx pycryptodome PySocks aiohttp-socks "qrcode[pil]" Brotli \
-      -r tg-manager/requirements-dev.txt >"$log" 2>&1; then
+      "av==19.1.0" -r tg-manager/requirements-dev.txt >"$log" 2>&1; then
     tail -n 15 "$log"
     echo "FAIL  dependencies could not be installed (is the package index reachable?)"
     exit 1
@@ -87,23 +120,20 @@ else
   echo "SKIP  Mini App JavaScript syntax: node not installed"
 fi
 
+# Verify the selector against real Pytest projects when its entry point changes.
+if printf '%s\n' "$changed" | grep -Eq '^scripts/(check\.sh|(test_)?check_pytest_selection\.py)$'; then
+  step "exact pytest selection contract" "$PY" "$root/scripts/test_check_pytest_selection.py"
+fi
+
 # ---- ratchets + tests for what changed
-tests=(tests/test_no_*.py tests/test_every_*.py tests/test_stop_reaches_every_executor_loop.py)
-for f in $changed; do
-  case "$f" in tg-manager/*) f=${f#tg-manager/} ;; *) continue ;; esac
-  [ -f "$f" ] || continue
-  case "$f" in tests/*test_*.py) tests+=("$f"); continue ;; esac
-  case "$f" in *.md|docs/*) continue ;; esac   # docs are mentioned in comments everywhere; they select no tests
-  stem=$(basename "$f"); stem=${stem%.py}; parent=$(basename "$(dirname "$f")")
-  [ "$stem" = "__init__" ] && continue
-  if [[ "$f" == *.py ]]; then
-    pattern="${parent}(\.|[[:space:]]+import[[:space:]]+)${stem}\b"
-  else
-    pattern=$(basename "$f" | sed 's/[.]/\\./g')
-  fi
-  while IFS= read -r t; do tests+=("$t"); done < <(grep -rlE "$pattern" tests --include='test_*.py' 2>/dev/null)
-done
-mapfile -t all < <(printf '%s\n' "${tests[@]}" | sort -u)
-step "tests: ratchets + changed code (${#all[@]} files)" "$PY" -m pytest -q -p no:cacheprovider "${all[@]}"
+mapfile -t all < <(selected_tests)
+label="ratchets + changed code"
+if [ -n "${CHECK_PART:-}" ]; then
+  total=${#all[@]}
+  picked=$(printf '%s\n' "${all[@]}" | "$PY" -m tests.sharding --pick "$CHECK_PART") || exit 1
+  mapfile -t all < <(printf '%s' "$picked")
+  label="$label, part $CHECK_PART of $total files"
+fi
+step "tests: $label (${#all[@]} files)" "$PY" "$root/scripts/check_pytest_selection.py" "${all[@]}"
 
 finish

@@ -9,6 +9,7 @@ mini_app_api не импортируется в песочнице — пров�
 from __future__ import annotations
 
 import os
+
 from tests.miniapp_source import miniapp_source
 
 
@@ -22,6 +23,7 @@ def _api_src() -> str:
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 from tests.miniapp_source import api_function, api_source, js_function
+from tests.worker_source import worker_source
 
 
 def _read(rel: str) -> str:
@@ -108,7 +110,7 @@ def test_backend_media_endpoint_and_op_branch():
     assert "await request.multipart()" in med
     assert '"media_path"' in med
     # исполнитель умеет медиа-ветку
-    ow = _read("services/op_worker.py")
+    ow = worker_source()
     dm = ow[ow.index("async def _exec_bulk_dm_adhoc"):]
     dm = dm[:dm.index("async def _exec_pin_last_post")]
     assert "media_path" in dm

@@ -262,6 +262,7 @@ REVIVE_AFTER_RESTART = (
 # другой операцией…», «Аккаунт занят другой операцией…», «…свой аккаунт: N —
 # он занят другой операцией…». Шаблон для SQL LIKE.
 FLEET_WAIT_LIKE = "%занят% другой операцией%"
+DISPATCH_ADMIT_RECHECK = "Допуск к исполнению не подтверждён: ожидается повторная проверка"
 REQUEUE_ON_SHUTDOWN = (
     "Сервис перезапускался — операция продолжится автоматически с места "
     "остановки (уже сделанное не повторится)"
@@ -322,7 +323,7 @@ def sql_error_reason(alias: str = "") -> str:
         f"CASE WHEN {a}status = 'running' THEN NULL ELSE "
         f"COALESCE(NULLIF({a}error_msg, ''), "
         f"NULLIF(CASE WHEN {a}status = 'cancelled' OR ({a}status IN {sql_terminal_list()} "
-        f"AND ({a}last_error IN ('{REVIVE_AFTER_RESTART}', '{REQUEUE_ON_SHUTDOWN}') "
+        f"AND ({a}last_error IN ('{REVIVE_AFTER_RESTART}', '{REQUEUE_ON_SHUTDOWN}', '{DISPATCH_ADMIT_RECHECK}') "
         f"OR {a}last_error LIKE '{FLEET_WAIT_LIKE}')) "
         f"THEN NULL ELSE {a}last_error END, ''), "
         f"{a}result->>'reason') END"
@@ -502,6 +503,11 @@ _LOG_TO_TARGET: dict[str, str] = {
 }
 # Пояснения в журнале, а не исход цели: в счётчики целей не идут.
 _LOG_NOT_OUTCOME = frozenset({"info"})
+
+
+def log_statuses_for_target_states(*states: str) -> tuple[str, ...]:
+    """Исходные статусы журнала для выбранных состояний целей."""
+    return tuple(raw for raw, state in _LOG_TO_TARGET.items() if state in states)
 
 def target_breakdown(latest_counts, total_items, status, done_items=0, *, lifecycle=None) -> dict:
     """Непересекающиеся счётчики целей операции.

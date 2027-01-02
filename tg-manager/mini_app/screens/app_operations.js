@@ -117,6 +117,7 @@ function _resetOpsTiming() {
   elOpsTiming('Read').disabled = false;
   elOpsTiming('Report').replaceChildren();
   elOpsTiming('Message').textContent = '';
+  import('/miniapp/operation_health_view.js').then(m => m.mount(section, '/api/miniapp/operations/health')).catch(() => {});
 }
 function elOpsTiming(suffix) { return document.getElementById('opsTiming' + suffix); }
 // Обработчики висят на разметке (onchange/onclick), а не вешаются при старте:
@@ -320,7 +321,7 @@ function _opDetLiveHtml(o) {
   else if (gap) h += `<div data-op-evidence-gap class="field-note">Счётчик очереди выше на ${num(gap)}. Журнал не подтверждает исход для этой разницы. Это не означает ни успеха, ни ошибки.</div>`;
   else if (!(total > 0)) h += '<div class="field-note">Объём не подтверждён.</div>';
   if (now) h += `<div id="opdetNow" style="font-size:var(--fs-md);margin-top:8px;white-space:pre-line">${esc(now)}</div>`;
-  if (timing.cancellation !== null) h += `<div data-op-cancellation class="field-note">Отметка об отмене: ${esc(new Date(timing.cancellation).toLocaleString('ru-RU'))}</div>`;
+  if (timing.cancellation !== null) h += `<div data-op-cancellation class="field-note">Отметка об отмене: ${esc(dt(timing.cancellation))}</div>`;
   const wallLabel = timing.stopping ? 'Прошло с создания к обновлению' : 'Всего с создания';
   const wallText = timing.cancelled && !timing.stopping ? 'Время окончательной остановки не записано.'
     : wallLabel + ': ' + (timing.wall === null ? 'не подтверждено' : _opDuration(timing.wall) + ' · включая ожидание');
@@ -355,7 +356,7 @@ function _opDetLiveHtml(o) {
 async function opDetAct(kind, id, run) {
   // «Остановить» спрашивает с точными целями и последствиями (services/op_screen.stop_confirm).
   const _sc = OPDET_SCREEN && String(OPDET_SCREEN.id) === String(id) && OPDET_SCREEN.screen && OPDET_SCREEN.screen.stop_confirm;
-  if (kind === 'cancel') { if (_sc) await cancelOp(id, _sc); else await cancelOp(id, true); }
+  if (kind === 'cancel') { if (await (_sc ? cancelOp(id, _sc) : cancelOp(id, true)) === false) return; }
   else if (kind === 'pause') await pauseOp(id);
   else if (kind === 'resume') await resumeOp(id);
   else if (kind === 'run_now') return runNowOp(id, run);
@@ -433,9 +434,11 @@ function _opJournalExports(panel, scope) {
       const rev = STACK_REV;
       const active = () => !!scope?.token && !!scope.proof && scope.proof === _deviceProof && scope === _editorAuth()
         && rev === STACK_REV && _opDetailCurrent(run) && b.isConnected && !b.closest('[hidden]');
-      if (active()) exportCSV(path+(b.dataset.journalCsv==='errors'?'?status=error':''), {
-        editorScope:scope, editorActive:active,
-      });
+      // PDF — тот же отчёт документом: итог, счётчики целей, неудачи с причинами.
+      const kind = b.dataset.journalCsv;
+      const url = kind === 'pdf' ? '/api/miniapp/operation/'+OPLOG_ID+'/report.pdf'
+        : path+(kind==='errors'?'?status=error':'');
+      if (active()) exportCSV(url, {editorScope:scope, editorActive:active});
     };
   }
 }
@@ -453,7 +456,7 @@ function _opLogPrune(panel) {
   clearTimeout(OPLOG_T);
   OPLOG_ROWS = []; OPLOG_COUNTS = {};
   OPLOG_TOTAL = OPLOG_ACC = 0;
-  OPLOG_Q = OPLOG_FILTER = OPLOG_ACC_NAME = '';
+  OPLOG_Q = OPLOG_FILTER = OPLOG_ACC_NAME = OPLOG_OUTC = '';
   OPLOG_LOADING = false;
   OPLOG_READ_INITIAL.delete(panel);
   notice.innerHTML = '<div class="field-note" role="status" tabindex="-1">Срок хранения журнала истёк.</div>';
@@ -484,6 +487,7 @@ async function loadMoreOpLog() {
     d.logs.forEach(r => OPLOG_ROWS.push(r));
     if (d.total != null) OPLOG_TOTAL = d.total;
     if (d.counts) OPLOG_COUNTS = d.counts;
+    if (Array.isArray(d.outcomes)) OPLOG_OUT = d.outcomes;
     renderOpLog();
   } catch(e) {
     if (!retained()) return;
@@ -522,7 +526,7 @@ async function cancelOp(id, confirm = true) {
   const _ask = (confirm && typeof confirm === 'object' && typeof opDetConfirm === 'function')
     ? () => opDetConfirm(confirm)
     : () => askConfirm('Отменить операцию? Вернуть её в очередь будет нельзя — только повторить заново.');
-  if (confirm !== false && !(await _ask())) return;
+  if (confirm !== false && !(await _ask())) return false;
   try {
     await api('/api/miniapp/operation/'+id+'/cancel', {method:'POST'});
     // Идущая операция останавливается после текущего действия — «отменена»
@@ -606,8 +610,28 @@ async function retryOpTargets(id, errCnt) {
   } catch(e) { toast('⚠️ ' + errRu(e, 'Не удалось поставить повтор').substring(0,120)); }
 }
 
+// Подтверждение массового повтора — ОДНА дверь на экран «Операции» и на
+// вкладку «Флот»: формулировка и предпросмотр числа обязаны совпадать, а
+// раньше это были две копии одного текста, расходившиеся при правке.
+async function confirmRetryAllFailed() {
+  // Кнопка говорит «все», а за нажатие ставится не больше потолка сервера:
+  // владелец соглашался на «все», получал двадцать пять и узнавал об остатке
+  // из ответа. Предпросмотр считает ТЕМ ЖЕ отбором, что и сам повтор.
+  let _rf = null;
+  try { _rf = await api('/api/miniapp/operations/retry_failed/preview'); } catch(e) { _rf = null; }
+  if (_rf && !_rf.candidates) { toast('↺ Недоведённых операций за неделю нет'); return false; }
+  const _rc = _rf ? Number(_rf.candidates||0) : null, _rcap = _rf ? Number(_rf.cap||0) : 0;
+  if (!await askConfirm((_rc!=null
+      ? `Перезапустить недоведённые операции за неделю: ${num(_rc)} ${plural(_rc,'операция','операции','операций')}?`
+      : 'Перезапустить все недоведённые операции за последнюю неделю?')
+    + (_rc!=null && _rcap && _rc > _rcap
+        ? `\nЗа одно нажатие поставим ${num(_rcap)}, остальные ${num(_rc-_rcap)} — следующим нажатием.` : '')
+    + '\nПовтор уважает дедуп: уже обработанные цели заново не берутся.')) return false;
+  return true;
+}
+
 async function retryAllFailed() {
-  if (!await askConfirm('Перезапустить все недоведённые операции за последнюю неделю?\nПовтор уважает дедуп: уже обработанные цели заново не берутся.')) return;
+  if (!await confirmRetryAllFailed()) return;
   try {
     const d = await api('/api/miniapp/operations/retry_failed', {method:'POST'});
     toast(d.retried ? ('↺ ' + (d.note||('Перезапущено: '+d.retried))) : (d.note||'Нечего перезапускать'));
@@ -816,7 +840,7 @@ function buildFunnelDetail(d) {
             ${isLast?'':'<div class="ffstep-tail"></div>'}
           </div>
           <div class="ffstep-body">
-            <div class="ffstep-delay">⏱ ${delayLbl}${i>0?' после предыдущего':''} <span style="color:var(--accent);cursor:pointer;margin-left:8px;display:inline-flex;align-items:center;min-height:28px" onclick="editFunnelStep(${s.id})">✏️ изменить</span>${s.step_order>1?` <span style="color:var(--red);cursor:pointer;margin-left:8px" onclick="deleteFunnelStep(${s.id}, this)">🗑 удалить</span>`:''}</div>
+            <div class="ffstep-delay">⏱ ${delayLbl}${i>0?' после предыдущего':''} <span style="color:var(--accent);cursor:pointer;margin-left:8px;display:inline-flex;align-items:center;min-height:28px" onclick="editFunnelStep(${s.id})">✏️ изменить</span>${s.step_order>1?` <span style="color:var(--red);cursor:pointer;margin-left:8px" onclick="deleteFunnelStep(${s.id}, this)">🗑 удалить</span>`:''}${i>0?` <span style="color:var(--accent);cursor:pointer;margin-left:8px;display:inline-flex;align-items:center;min-height:32px" onclick="moveFunnelStep(${s.id},'up')">⬆️</span>`:''}${isLast?'':` <span style="color:var(--accent);cursor:pointer;margin-left:8px;display:inline-flex;align-items:center;min-height:32px" onclick="moveFunnelStep(${s.id},'down')">⬇️</span>`}</div>
             ${statLine}
             <div class="ffstep-text">${esc((s.message_text||'').substring(0,120))}${(s.message_text||'').length>120?'…':''}</div>
             ${s.button_text?`<div style="margin-top:6px"><span class="badge b-bl">🔗 ${esc(s.button_text)}</span></div>`:''}
@@ -868,7 +892,7 @@ function buildFunnelDetail(d) {
     <div class="sec" style="margin-top:8px">🔀 Цепочка сообщений</div>
     ${stepsHtml}
     ${addStepForm}
-    <div style="margin:12px 16px 0"><button class="btn btn-s" style="width:100%" onclick="copyFunnelToBot()">📋 Копировать воронку в бота…</button></div>
+    <div style="margin:12px 16px 0;display:grid;gap:8px">${(Number(f.bot_id)>0&&Number(d.subs_active)>0)?`<button class="btn btn-p" onclick="openFunnelBroadcast(${Number(f.bot_id)},${_fdId})">📢 Рассылка подписчикам воронки</button>`:''}<button class="btn btn-s" onclick="copyFunnelToBot()">📋 Копировать воронку в бота…</button><button class="btn btn-d" onclick="deleteFunnel(this)">🗑 Удалить воронку</button></div>
     <div style="height:16px"></div>`;
 }
 
@@ -886,7 +910,7 @@ async function copyFunnelToBot() {
   }
   const unlock=lockFunnelEditor(view);
   try {
-    const d=await api('/api/miniapp/bots', {editorScope:scope,editorActive:active});
+    const d=await api('/api/miniapp/bots?limit=' + BOT_PICK_LIMIT, {editorScope:scope,editorActive:active});
     if(!active()||document.querySelector('.mbg.show,dialog[open]'))return;
     const list=Array.isArray(d?.bots)?d.bots:[];
     const options=list.flatMap(bot=>{
@@ -1196,7 +1220,7 @@ async function _netbcLoadBots() {
   box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
   txt('netbcTotal', '0'); txt('netbcSelCount', '0');
   try {
-    const d = await api('/api/miniapp/bots?limit=500');
+    const d = await api('/api/miniapp/bots?limit=' + BOT_PICK_LIMIT);
     const bots = (d.bots || []).filter(b => b.is_active);
     box.innerHTML = bots.length
       ? bots.map(b => `<label class="chk-row" style="display:flex;align-items:center;gap:8px;padding:6px 0;font-size:var(--fs-base)">
@@ -1296,6 +1320,16 @@ async function loadAudience(botId, botName) {
   try {
     const d = await api('/api/miniapp/bot/'+botId+'/audience');
     AUD_ACTIVE = Number(d.total) || 0;
+    // Теги — отдельной ручкой и ЦЕЛИКОМ: в сводке аудитории их десять самых
+    // частых, и тега, которым помечены пятеро, на экране не было вовсе —
+    // ни посмотреть людей, ни переименовать, ни снять. Сводку этим не
+    // перегружаем: сбой тегов оставляет экран с её собственным списком.
+    try {
+      const t = await api('/api/miniapp/bot/'+botId+'/tags');
+      if (t && Array.isArray(t.tags)) {
+        d.tags = t.tags.map(x => ({tag: x.tag, cnt: x.count}));
+      }
+    } catch(_) {}
     txt('aud-body', buildAudience(d, botId, botName));
   } catch(e) {
     txt('aud-body', errHtml(errRu(e), `loadAudience(${botId},'${escJs(botName)}')`));
@@ -1311,7 +1345,7 @@ function buildAudience(d, botId, botName) {
     <div class="lst" style="padding:14px 14px 10px;margin:0 16px">
       <div class="chart" style="height:70px">${growth.map(g=>{
         const h = Math.max(3, Math.round((g.new_users||0)/max*60));
-        const lbl = new Date(g.day).toLocaleDateString('ru-RU',{day:'2-digit',month:'2-digit'});
+        const lbl = dt(g.day, {day:'2-digit',month:'2-digit'});
         return `<div class="bar-wrap"><div class="bar" style="height:${h}px"></div><div class="bar-lbl">${lbl}</div></div>`;
       }).join('')}</div>
     </div>`;
@@ -1330,6 +1364,8 @@ function buildAudience(d, botId, botName) {
       <div class="li-body"><div class="li-name">#${esc(t.tag||'')}</div>
         <div class="li-sub">показать подписчиков с этим тегом</div></div>
       <span class="badge b-bl">${num(t.cnt||0)}</span>
+      <span class="icon-btn" role="button" tabindex="0" title="Переименовать или снять тег у всех"
+        onclick="event.stopPropagation();botTagMenu(${botId},'${escJs(t.tag||'')}',${Number(t.cnt||0)})">⚙️</span>
     </div>`).join('')}</div>` : '';
   const tile = (val, lbl, fn, hint) => `<div class="s2col" role="button" tabindex="0"
       style="cursor:pointer" onclick="${fn}">
@@ -1571,10 +1607,40 @@ function openTplModal() {
   document.getElementById('tplBtn').disabled=false;
   document.getElementById('tplMbg').classList.add('show');
   if (typeof tplRenderVarsBar === 'function') tplRenderVarsBar();
+  tplAiChip();
   tg.HapticFeedback?.impactOccurred('medium');
 }
 
+// Кнопка «✨ Написать с ИИ» под полем текста (index.html только худеет).
+function tplAiChip() {
+  const pv = document.getElementById('tplPreview');
+  if (!pv || document.getElementById('tplAiBtn')) return;
+  pv.insertAdjacentHTML('afterend', '<span class="chip" style="margin-top:6px" id="tplAiBtn" onclick="tplAiDraft()">✨ Написать с ИИ</span>');
+}
+
 function closeTplModal() { document.getElementById('tplMbg').classList.remove('show'); }
+
+// ✨ Написать с ИИ: описание словами → готовый текст в поле (как в боте).
+// Сохраняет владелец сам; текст в поле заменяется только с его согласия.
+async function tplAiDraft() {
+  const btn = document.getElementById('tplAiBtn'), ta = document.getElementById('tplText');
+  if (!btn || !ta || btn.dataset.busy) return;
+  const prompt = await askPrompt('Что должно быть в шаблоне?',
+    {multiline:true, placeholder:'Напр.: приветствие нового подписчика, дружелюбный тон'});
+  if (!prompt || !prompt.trim()) return;
+  if (ta.value.trim() && !await askConfirm('Заменить текст в поле на вариант ИИ?')) return;
+  const form = TPL_FORM;
+  btn.dataset.busy = '1'; btn.textContent = '⏳ Пишу…';
+  try {
+    const d = await api('/api/miniapp/template/ai', {method:'POST', body: JSON.stringify({prompt: prompt.trim()})});
+    if (form !== TPL_FORM) return;
+    ta.value = String(d.text || '');
+    ta.dispatchEvent(new Event('input', {bubbles:true}));
+    document.getElementById('tplLen').textContent = ta.value.length;
+    toast('✨ Черновик готов — проверьте и сохраните');
+  } catch(e) { toast('⚠️ ' + errRu(e, 'ИИ не ответил')); }
+  finally { delete btn.dataset.busy; btn.textContent = '✨ Написать с ИИ'; }
+}
 
 async function saveTpl() {
   const btn=document.getElementById('tplBtn'), err=document.getElementById('tplErr');
@@ -1699,16 +1765,6 @@ async function changeFunnelStatus(id,scope,active,retained,paint,disable,checkFi
   }
 }
 
-function paintBotFunnelSwitch(el,on) {
-  if(!el)return;
-  const known=typeof on==='boolean';
-  el.className=known?'toggle '+(on?'on':'off'):'btn btn-s';
-  el.textContent=known?'':'Проверить статус';
-  el.setAttribute('aria-label',known?'Статус воронки':'Проверить статус');
-  if(known){el.setAttribute('role','switch');el.setAttribute('aria-checked',String(on));}
-  else{el.removeAttribute('role');el.removeAttribute('aria-checked');}
-}
-
 async function filterOpLog(status) {
   const run = OPDET_RUN, panel = document.getElementById('opdetJournal');
   if (!_opJournalRetained(run, panel)) return;
@@ -1730,7 +1786,7 @@ async function filterOpLog(status) {
     if (d.journal_pruned === true) return _opLogPrune(panel);
     OPLOG_ROWS = d.logs;
     OPLOG_TOTAL = d.total ?? OPLOG_ROWS.length;
-    OPLOG_COUNTS = d.counts || {};
+    OPLOG_COUNTS = d.counts || {}; OPLOG_OUT = d.outcomes || [];
     renderOpLog();
   } catch(e) {
     if (retained()) {
@@ -1740,4 +1796,80 @@ async function filterOpLog(status) {
   } finally {
     if (retained()) OPLOG_LOADING = false;
   }
+}
+
+// Счётчик живёт в отдельной стабильной функции: сам загрузчик сводки
+// остаётся ленивым и вызывается только при открытии блока.
+function _opsFailuresGeneration(advance=false) {
+  if (advance) _opsFailuresGeneration.value = (_opsFailuresGeneration.value || 0) + 1;
+  return _opsFailuresGeneration.value;
+}
+
+// Сводка «что чаще всего срывается». Группы (вид операции + причина без
+// номеров и имён) считает services/error_digest — тот же код, которым это
+// печатает админка, но в срезе владельца. Открывается по раскрытию блока,
+// а не на каждом входе в журнал: лишний запрос на каждом открытии экрана.
+async function loadOpsFailures() {
+  const host = document.getElementById('opsFailBody'), period = document.getElementById('opsFailDays');
+  if (!host || !period) return;
+  const days = Number(period.value), scope = _editorAuth(), rev = STACK_REV;
+  const run = _opsFailuresGeneration(true);
+  const current = () => run === _opsFailuresGeneration() && rev === STACK_REV && STACK.at(-1) === 's-ops' &&
+    host.isConnected && host.closest('details')?.open && Number(period.value) === days &&
+    !!scope.token && scope.proof === _deviceProof && scope === _editorAuth();
+  if (!current()) return;
+  host.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  try {
+    const d = await api('/api/miniapp/operations/failures?days=' + days,{editorScope:scope,editorActive:current});
+    if (!current()) return;
+    const groups = d?.groups, failed = d?.failed, fin = d?.finished, gt = d?.groups_total;
+    const count = n => Number.isSafeInteger(n) && n >= 0;
+    // Counts and rows are read separately; an inconsistent receipt isn't a healthy empty digest.
+    const sampled = Math.min(failed,20000); // error_digest: row cap, then 10000 groups, then page of 15
+    if (d?.days !== days || ![failed,fin,gt].every(count) || failed > fin || !Array.isArray(groups) ||
+        groups.length !== Math.min(gt,15) || gt > Math.min(sampled,10000) || d.has_more !== (gt > groups.length) ||
+        (failed === 0) !== (groups.length === 0) ||
+        !groups.every(g=>count(g?.count) && g.count > 0 && typeof g.op_type === 'string' && typeof g.error === 'string' && typeof g.last_at === 'string' && dtOf(g.last_at))) throw Error('Сводка сбоев не подтверждена');
+    const shown = groups.reduce((n,g)=>n+g.count,0), omitted = gt-groups.length;
+    if (omitted ? shown+omitted > sampled : shown !== sampled) throw Error('Сводка сбоев не подтверждена');
+    if (!groups.length) {
+      // Собираем в переменную и присваиваем одной строкой — так же, как
+      // остальные экраны: подстановки в строке с innerHTML считает сторож
+      // tests/test_innerhtml_interpolations_are_escaped.py.
+      const none = fin
+        ? `<p>За период сорвавшихся операций нет — завершилось ${num(fin)} ${plural(fin,'операция','операции','операций')}.</p>`
+        : '<p>За период не завершилось ни одной операции, считать нечего.</p>';
+      host.innerHTML = none;
+      return;
+    }
+    // Доля от завершившихся: «120 сбоев» без неё не прочитать — это процент
+    // или половина.
+    const share = fin ? ' · ' + Math.round(failed * 100 / fin) + '% от завершившихся' : '';
+    // Причин бывает больше, чем приехало: без этой подписи обрезанный список
+    // читается как «вот все мои беды», и чинят не ту причину.
+    const cut = gt > groups.length
+      ? `<p style="color:var(--hint);font-size:var(--fs-sm)">Показаны ${num(groups.length)} частых причин из ${num(gt)}</p>`
+      : '';
+    const capped = failed > 20000 || gt === 10000 ? '<p>Причины по ограниченной выборке сбоев.</p>' : '';
+    const head = `<p>Сорвалось ${num(failed)} из ${num(fin)}${share}</p>` + capped + cut;
+    host.innerHTML = head + groups.map(g => `
+      <div class="row">
+        <div class="row-body">
+          <div class="row-name">${esc(opRu(g.op_type) || 'операция')} · ${num(g.count)} ${plural(Number(g.count)||0,'сбой','сбоя','сбоев')}</div>
+          <div class="row-val" style="white-space:normal;line-height:1.35">${esc(g.error || 'без текста ошибки')}</div>
+          <div class="row-val" style="color:var(--hint)">последний раз ${ago(g.last_at)}</div>
+          <div style="margin-top:6px"><button class="btn btn-s" style="padding:5px 10px;font-size:var(--fs-sm);min-width:0" onclick="opsFailOpen('${escJs(String(g.op_type||''))}')">Показать такие операции</button></div>
+        </div>
+      </div>`).join('');
+  } catch(e) { if (current()) host.innerHTML = errHtml(errRu(e,'Сводка сбоев недоступна'), 'loadOpsFailures()'); }
+}
+
+// Из группы — в журнал по этому типу и статусу «ошибки»: раньше причину
+// читали в карточке, а вернуться к «всем таким» было нечем.
+function opsFailOpen(type) {
+  // opsGo сам снимает поиск, проект и подсвечивает нужный сегмент — своим
+  // querySelector по номеру чипа это ломалось бы от любой перестановки.
+  opsGo('failed');
+  const sel = document.getElementById('opsType');
+  if (sel && type) { sel.value = type; onOpsType(type); }
 }

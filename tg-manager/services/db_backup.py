@@ -58,11 +58,19 @@ _SEND_RETRY_MAX_WAIT_S = 120
 # Таблицы-логи с высоким оборотом и без ценности для восстановления флота —
 # по умолчанию исключаем, чтобы бэкап был компактным и быстрым. Переопределяется
 # через DB_BACKUP_EXCLUDE (список через запятую).
+#
+# Журналы лимитов флота (_FLEET_BUDGET_LEDGERS) сюда не входят: по
+# operation_audit считается суточный бюджет аккаунта и что он создал, по
+# dm_campaign_log — кому рассылка уже писала. Без них восстановленная база
+# пустила бы аккаунты в работу с нулевым счётом и написала бы людям второй
+# раз, а еженедельное учение восстановления честно не проходило бы на любой
+# исправной базе.
 _DEFAULT_EXCLUDE = {
-    "activity_log", "operation_audit", "operation_log", "account_flood_log",
-    "dm_campaign_log", "restriction_events", "account_status_events",
+    "activity_log", "operation_log", "account_flood_log",
+    "restriction_events", "account_status_events",
     "schema_migrations",
 }
+assert not _DEFAULT_EXCLUDE & _FLEET_BUDGET_LEDGERS
 
 
 def _excluded_tables() -> set[str]:

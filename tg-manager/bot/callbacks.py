@@ -68,11 +68,6 @@ class AudCb(CallbackData, prefix="aud"):
     target_id: int = 0
 
 
-class WebhookCb(CallbackData, prefix="wh"):
-    action: str
-    bot_id: int
-
-
 class BroadcastCb(CallbackData, prefix="bc"):
     action: str
     bot_id: int
@@ -87,24 +82,6 @@ class BulkCb(CallbackData, prefix="bulk"):
 class CommandsCb(CallbackData, prefix="cmd"):
     action: str
     bot_id: int
-
-
-class TemplateCb(CallbackData, prefix="tpl"):
-    action: str
-    bot_id: int = 0
-    template_id: int = 0
-
-
-class ScheduleCb(CallbackData, prefix="sch"):
-    action: str
-    bot_id: int
-    schedule_id: int = 0
-
-
-class MultigeoCb(CallbackData, prefix="mg"):
-    action: str
-    bot_id: int
-    lang: Optional[str] = None
 
 
 class AutoReplyCb(CallbackData, prefix="ar"):
@@ -127,11 +104,6 @@ class FunnelCb(CallbackData, prefix="fn"):
     funnel_id: int = 0
     step: int = 0
     target_bot_id: int = 0
-
-
-class StatsCb(CallbackData, prefix="st"):
-    action: str
-    bot_id: int
 
 
 class NoteCb(CallbackData, prefix="note"):
@@ -337,12 +309,6 @@ class MassPubCb(CallbackData, prefix="mpub"):
     page: int = 0
 
 
-class CompCb(CallbackData, prefix="comp"):
-    action: str
-    comp_id: int = 0
-    page: int = 0
-
-
 class VisCb(CallbackData, prefix="vis"):
     action: str
     bot_id: int = 0
@@ -388,20 +354,6 @@ class LibCb(CallbackData, prefix="lib"):
     preset_key: Optional[str] = (
         None  # 'channel__news_channel'  (__ avoids aiogram3 separator clash)
     )
-    page: int = 0
-
-
-class ParserCb(CallbackData, prefix="prs"):
-    action: str
-    run_id: int = 0
-    source_id: int = 0
-    page: int = 0
-
-
-class KwCb(CallbackData, prefix="kw"):
-    action: str
-    watcher_id: int = 0
-    account_id: int = 0
     page: int = 0
 
 
@@ -497,11 +449,18 @@ class VaCb(CallbackData, prefix="va"):
     r: str = ""  # why: код причины отказа (channel_admin.REJECT_REASONS)
 
 
-class QuickPostCb(CallbackData, prefix="qp"):
-    action: str  # start, cancel, toggle, page, sel_all, desel_all, chans_done,
-    # back_to_text, back_to_chans, back_to_timing, timing, publish, save_template
-    val: int = 0  # channel_id for toggle; delay_s for timing
-    page: int = 0
+class RadarCb(CallbackData, prefix="tbr"):
+    """Telegram Behavior Radar: решение админа по черновику сводки
+    (services/telegram_radar)."""
+    action: str  # pub, regen, rej, draft
+    id: int = 0  # telegram_radar_posts.id
+
+
+class CheckupCb(CallbackData, prefix="ckp"):
+    """Разбор канала по @имени (services/channel_checkup.py)."""
+    action: str  # ask — спросить имя канала; admin — «веди канал сам» по разбору;
+    # lead — вести канал, куда добавили бота; scan — разбор этого канала
+    id: int = 0  # channel_checkups.id; у lead и scan — id канала
 
 
 class ErrorReportCb(CallbackData, prefix="err"):
@@ -587,16 +546,6 @@ class SelfPromoCb(CallbackData, prefix="sp"):
     style: str = ""    # 'direct' | 'native'
 
 
-class GhostCb(CallbackData, prefix="ghst"):
-    """Ghost Engine — autonomous background presence for TG accounts."""
-
-    action: str        # menu|add|pick_acc|view|toggle|personality|set_p|hours|set_hours|cap|set_cap|logs|del|del_confirm
-    profile_id: int = 0
-    account_id: int = 0
-    page: int = 0
-    extra: str = ""    # personality slug or hours/cap value
-
-
 class ContentMeshCb(CallbackData, prefix="cmesh"):
     """Content Mesh — automated content distribution network."""
 
@@ -604,15 +553,6 @@ class ContentMeshCb(CallbackData, prefix="cmesh"):
     mesh_id: int = 0
     page: int = 0
     extra: str = ""    # account_id (str) or target_id (str)
-
-
-class CloneAdaptCb(CallbackData, prefix="cla"):
-    """Clone & Adapt — clone bot profiles to multiple target bots."""
-
-    action: str        # menu|start|source|toggle_field|suffix_ask|no_suffix|toggle_target|targets_all|targets_none|targets_page|preview|run
-    bot_id: int = 0    # source bot id
-    page: int = 0
-    extra: str = ""    # field name or target bot id (str)
 
 
 class AutoFunnelCb(CallbackData, prefix="afn"):
@@ -632,34 +572,6 @@ class PhysicsCb(CallbackData, prefix="phys"):
     page: int = 0
 
 
-class GraphCb(CallbackData, prefix="grph"):
-    """Social Graph Engine — audience overlap and channel relationship map."""
-
-    action: str         # menu|overlaps|my_nodes
-    page: int = 0
-
-
-class ApiHubCb(CallbackData, prefix="apih"):
-    """Compute API Hub — per-user API key management."""
-
-    action: str         # menu|create|revoke|revoke_confirm|docs
-    item_id: int = 0
-
-
-class ComplianceCb(CallbackData, prefix="cmpl"):
-    """Compliance Engine — cryptographic audit trail."""
-
-    action: str         # menu|history|export
-    page: int = 0
-
-
-class NarrCb(CallbackData, prefix="narr"):
-    """Narrative Engine — координированные кросс-сетевые кампании для создания трендов."""
-
-    action: str          # menu|create|detail|preview|pause|resume|cancel|confirm_cancel|channel_toggle|type_pick|spread_pick|launch
-    campaign_id: int = 0
-
-
 class ShieldCb(CallbackData, prefix="sh"):
     """Account Shield — proactive ban prediction and auto-cooling."""
 
@@ -674,14 +586,6 @@ class StarsCb(CallbackData, prefix="strs"):
                         # create_ctype_*|evaluate|pause|resume|delete_confirm|delete_do|recommendations
     experiment_id: int = 0
     bot_id: int = 0
-
-
-class AdIntelCb(CallbackData, prefix="adi"):
-    """Ad Intelligence — разведка рекламного рынка Telegram."""
-
-    action: str         # menu|add_channel|top_channels|recommendations|advertisers|market_report
-    placement_id: int = 0
-    page: int = 0
 
 
 class PersonaCb(CallbackData, prefix="prsa"):
@@ -700,13 +604,6 @@ class MemCb(CallbackData, prefix="mem"):
     user_id: int = 0
 
 
-class DnaCb(CallbackData, prefix="dna"):
-    """Audience DNA — deep behavioral profiling."""
-
-    action: str         # menu|report|recs|compute|history
-    bot_id: int = 0
-
-
 class NodesCb(CallbackData, prefix="nd"):
     """BotMother Nodes — Telegram Forum Workspace management."""
 
@@ -716,11 +613,6 @@ class NodesCb(CallbackData, prefix="nd"):
     entity_type: str = ""
 
 
-class BoostCb(CallbackData, prefix="bst"):
-    """Накрутка — просмотры, реакции, сторис, подписчики/участники, старты в ботах."""
-
-    action: str          # menu|views|reactions|stories|subscribers|bot_starts|premium|confirm
-    sub: str = ""        # views|reactions|stories|subscribers|bot_starts (for confirm)
                           # subs_yes|subs_no|bot_yes|bot_no (for premium)
 
 
@@ -731,58 +623,11 @@ class InviterCb(CallbackData, prefix="inv"):
     item: str = ""       # parse_run_id | "all" | "fav" | "t<idx>" (тег CRM по индексу)
 
 
-class ProfileSetterCb(CallbackData, prefix="pset"):
-    """Сеттер профилей — массовое оформление аккаунтов."""
-
-    action: str          # menu|set_name|set_avatar|set_2fa|confirm
-
-
-class PhoneCheckerCb(CallbackData, prefix="phchk"):
-    """Чекер номеров телефонов."""
-
-    action: str          # menu|start
-
-
-class OsintCb(CallbackData, prefix="osint"):
-    """Поиск аккаунтов по нику или почте (модуль blackbird)."""
-
-    action: str          # menu|start
-
-
-class ReporterCb(CallbackData, prefix="rpt"):
-    """Репортер — массовые жалобы."""
-
-    action: str          # menu|start_peer|start_msg|reason_*|confirm
-    sub: str = ""        # режим: peer|msg
-
-
-class ContentClonerCb(CallbackData, prefix="ccl"):
-    """Контент-клонер — копирование сообщений из канала в каналы."""
-
-    action: str          # menu|set_source|set_targets|add_target|del_target|set_count|mode_*|confirm
-    sub: str = ""        # forward|copy (режим клонирования)
-
-
 class AutoRegCb(CallbackData, prefix="areg"):
     """Авторег — регистрация аккаунтов через SMS API."""
 
     action: str          # menu|set_service|set_country|pick_country|start|cancel_order|settings|set_key
     sub: str = ""        # service name or country code
-
-
-class GrowthCb(CallbackData, prefix="gh"):
-    """Growth Agent — продвижение в нише через постинг в группах."""
-
-    action: str   # menu|create|history
-    op_id: int = 0
-
-
-
-class SpinCb(CallbackData, prefix="spin"):
-    """Spintax-модуль — авто-генерация и раскрытие spintax-шаблонов."""
-
-    action: str   # menu|new|more|expand|cancel
-    idx: int = 0  # индекс шаблона (для «ещё пример»)
 
 
 class GSearchCb(CallbackData, prefix="gsrch"):
@@ -798,12 +643,6 @@ class AiCommentCb(CallbackData, prefix="aic"):
     tone: str = ""
 
 
-class ComplianceScanCb(CallbackData, prefix="cscan"):
-    """Проверка ресурсов на запрещённую тематику (read-only compliance scan)."""
-
-    action: str   # open|cancel
-
-
 class ContactsHubCb(CallbackData, prefix="chub"):
     """Contacts Hub — единый реестр контактов (unified_contacts)."""
 
@@ -814,9 +653,18 @@ class ContactsHubCb(CallbackData, prefix="chub"):
 class GuardCb(CallbackData, prefix="guard"):
     """Модератор чатов — авто-чистка системных сообщений + модерация."""
 
-    action: str          # menu|how|list|view|toggle|welcome_clear
+    action: str          # menu|how|list|view|toggle|welcome_clear|wset|wpanel|wrights|wpre (пост
+    #                      активации) | nrights (заметка о правах) | pset|ppre (пульт в личке) |
+    #                      pfine|pcyc|pwel|pwedit|pwdef|pwoff|pstop|pstadd|pstclr|pstclry|plink|
+    #                      pwarn|pwrst (экраны пульта, chat_guard_remote)
     chat_id: int = 0     # id охраняемого чата (для view/toggle)
     key: str = ""        # ключ настройки (для toggle)
+
+
+class JoinCheckCb(CallbackData, prefix="jchk"):
+    """Заявитель жмёт «Я не бот» в личке — заявка в chat_id одобряется."""
+
+    chat_id: int = 0
 
 
 class JoinReqCb(CallbackData, prefix="jreq"):
@@ -885,8 +733,9 @@ class SalesOrderCb(CallbackData, prefix="sord"):
 class SalesDeskCb(CallbackData, prefix="sdsk"):
     """Пульт продаж у уведомления о заявке бота-продавца (bot/handlers/sales_desk.py)."""
 
-    action: str      # ret — вернуть диалог боту; take — забрать диалог себе
-    b: int = 0       # bot_id точки
+    action: str      # ret — вернуть диалог боту; take — забрать диалог себе;
+    #                  to — ответить клиенту из главного бота
+    b: int = 0       # bot_id точки; у менеджера на аккаунте — минус id аккаунта
     u: int = 0       # Telegram-id клиента
 
 
@@ -940,3 +789,47 @@ class AgentAddrCb(CallbackData, prefix="agad"):
 
     action: str
     item: int = 0
+
+
+class KeepOnlineCb(CallbackData, prefix="kon"):
+    """«Держать в сети» (services/keep_online, bot/handlers/keep_online).
+
+    action: card — экран аккаунта; tog — переключить режим mode у аккаунта;
+    off — выключить у аккаунта; fleet — экран флота; pick — выбрать пул или
+    проект (scope); sel — флажки режимов для выбора (mask — выбранные режимы
+    битами, gi — номер пула/проекта в списке); apply — применить.
+    """
+
+    action: str
+    acc_id: int = 0
+    mode: str = ""
+    scope: str = ""
+    gi: int = 0
+    mask: int = 0
+
+
+class SellerCb(CallbackData, prefix="slc"):
+    """Проверка продавца пересылкой: ещё раз, публикация своей истории продаж."""
+
+    action: str      # again | pub | unpub | search | unsearch | join | unjoin
+    #                  evening | unevening | voice | unvoice
+
+
+class ErrandCb(CallbackData, prefix="err"):
+    """Поручение покупателя: снять поручение, оставить ещё одно."""
+
+    action: str      # drop | again | list
+    eid: int = 0
+
+
+class TemplateCb(CallbackData, prefix="tpl"):
+    action: str
+    bot_id: int = 0
+    template_id: int = 0
+
+
+class PlatformSalesCb(CallbackData, prefix="psl"):
+    """Продажа подписки Infragram менеджером продаж администратора платформы."""
+
+    action: str      # tiers
+    pid: int = 0

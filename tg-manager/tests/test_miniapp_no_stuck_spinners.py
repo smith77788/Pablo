@@ -33,6 +33,7 @@ NOT_FUNCTIONS = {
     "clearTimeout", "setInterval", "parseInt", "parseFloat", "Number",
     "String", "Boolean", "Array", "Object", "JSON", "Math", "Date",
     "encodeURIComponent", "decodeURIComponent", "require",
+    "import",  # import(...) — загрузка модуля по требованию, часть языка
 }
 
 
@@ -49,7 +50,13 @@ def _all_src() -> str:
 
 def _spinner_containers(src: str) -> set[str]:
     return set(re.findall(
-        r"""txt\(\s*['"]([\w-]+)['"]\s*,\s*['"`]<div class="spin-wrap\"""", src))
+        r"""txt\(\s*['"]([\w-]+)['"]\s*,\s*(?:['"`]<div class="spin-wrap\"|_spinnerHtml\b)""", src))
+
+
+def test_spinner_detector_sees_literal_and_shared_reference():
+    src = """txt('literal', '<div class="spin-wrap"></div>');
+    txt("shared", _spinnerHtml); txt('unrelated', _spinnerHtmlOther);"""
+    assert _spinner_containers(src) == {"literal", "shared"}
 
 
 def _catch_bodies(src: str) -> str:

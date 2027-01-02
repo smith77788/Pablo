@@ -30,6 +30,8 @@ import re
 
 import pytest
 
+from tests.worker_source import worker_source
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WORKER = os.path.join(ROOT, "services", "op_worker.py")
 COUNTER = "infragram_daily_limit_read_failures_total"
@@ -158,8 +160,7 @@ READ_SITES = {
 
 def test_every_place_that_reads_todays_count_shouts_on_failure():
     """Иначе лимит снова выключится в тишине — уже в другом исполнителе."""
-    with open(WORKER, encoding="utf-8") as fh:
-        src = fh.read()
+    src = worker_source()  # ядро и драйверы (R7)
     silent = []
     for anchor, where in sorted(READ_SITES.items()):
         at = src.find(anchor)
@@ -184,8 +185,7 @@ def test_the_counter_is_described_for_the_owner():
 
 def test_the_census_anchors_are_not_a_single_place():
     """Самопроверка: перепись смотрит в три разных места, а не в одно."""
-    with open(WORKER, encoding="utf-8") as fh:
-        src = fh.read()
+    src = worker_source()  # ядро и драйверы (R7)
     found = sorted(src.find(a) for a in READ_SITES)
     assert len(set(found)) == 3 and all(x > 0 for x in found)
     assert max(found) - min(found) > 1000, "ориентиры сошлись в одну точку"

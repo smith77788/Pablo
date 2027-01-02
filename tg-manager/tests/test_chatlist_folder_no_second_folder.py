@@ -29,6 +29,8 @@ import os
 
 import pytest
 
+from tests.worker_source import worker_file_of
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
@@ -41,7 +43,7 @@ def _func(path: str, name: str) -> str:
     return "\n".join(src.split("\n")[node.lineno - 1:node.end_lineno])
 
 
-_OW = os.path.join(ROOT, "services", "op_worker.py")
+_OW = os.path.join(ROOT, worker_file_of("_exec_create_chatlist_folder"))  # R7: исполнитель в драйвере
 _AM = os.path.join(ROOT, "services", "account_manager.py")
 _DB = os.path.join(ROOT, "database", "db.py")
 

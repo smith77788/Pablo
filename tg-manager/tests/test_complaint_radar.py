@@ -12,8 +12,9 @@ import os
 from pathlib import Path
 
 import pytest
-
 from services import complaint_radar as R
+
+from tests.worker_source import worker_source
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -63,7 +64,7 @@ def test_the_accounts_screen_has_the_radar_toggle():
 
 def test_the_dm_paths_consult_the_radar():
     # Обе массовые ЛС-ветки (разовая и кампания) спрашивают радар.
-    worker = (ROOT / "services" / "op_worker.py").read_text(encoding="utf-8")
+    worker = worker_source()
     engine = (ROOT / "services" / "dm_engine.py").read_text(encoding="utf-8")
     assert "complaint_radar" in worker and "radar_enabled" in worker
     assert "complaint_radar" in engine

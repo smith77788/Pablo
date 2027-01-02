@@ -7,12 +7,14 @@
 СОСТАВ (пустые строки не пишутся):
 * выиграно за неделю — число и суммы по валютам, против прошлой недели;
 * сколько из выигранного закрыл бот без человека (services/crm_bot_attribution);
-* проиграно и главные причины (заметки «Проиграно: …» в журнале касаний);
+* проиграно и главные причины (колонка lost_reason, та же, что у разбора
+  на доске; заметки «Проиграно: …» — только для потерь до её появления);
 * повторяющиеся жалобы за месяц по товару и теме (services/crm_complaints);
 * деньги под угрозой — открытые сделки, которые остывают;
 * наши обещания: выполнено за неделю и просрочено сейчас;
 * что закупить — товары, которые просили двое и больше (реестр желаний);
 * кто в команде чаще доводит до заказа (services/crm_talent);
+* что скоро закончится и сколько докупить на месяц (services/crm_stock);
 * сарафан: кто пришёл по ссылкам клиентов (services/crm_word_of_mouth);
 * темп месяца против прошлого (services/crm_pace);
 * радар кризиса и сезонная подсказка (services/crm_radar);
@@ -28,7 +30,6 @@ from __future__ import annotations
 import asyncio
 import html
 import logging
-from collections import Counter
 
 log = logging.getLogger(__name__)
 
@@ -67,11 +68,6 @@ SELECT h.to_stage, h.changed_at > NOW() - INTERVAL '7 days' AS this_week,
   LEFT JOIN contact_crm cc ON cc.owner_id = h.owner_id AND cc.contact_id::text = h.deal_key
  WHERE h.owner_id = $1 AND h.deal_kind = 'contact' AND h.to_stage IN ('won', 'lost')
    AND NOT COALESCE(h.backfilled, FALSE) AND h.changed_at > NOW() - INTERVAL '14 days'
-"""
-
-_LOST_WHY_SQL = """
-SELECT substr(description, 12) AS why FROM contact_crm_activity
- WHERE owner_id = $1 AND description LIKE 'Проиграно: %' AND created_at > NOW() - INTERVAL '7 days'
 """
 
 _PROMISES_SQL = """
@@ -120,7 +116,16 @@ def digest_text(d: dict) -> str | None:
     if m.get("lost"):
         why = d.get("lost_why") or []
         top = ", ".join(f"{html.escape(w)} ({n})" for w, n in why[:3])
-        lines.append(f"📉 Проиграно: {m['lost']}" + (f". Причины: {top}" if top else ""))
+        named = sum(n for _, n in why)
+        unnamed = max(0, int(m["lost"]) - named)
+        tail = f". Причины: {top}" if top else ""
+        # «У троих причина не указана» — не упрёк, а подсказка: разбор врёт
+        # ровно настолько, насколько причин не спросили.
+        if unnamed and top:
+            tail += f"; без причины {unnamed}"
+        elif unnamed:
+            tail = f". Причину не указали ни у одной — доска спросит при закрытии"
+        lines.append(f"📉 Проиграно: {m['lost']}" + tail)
     if d.get("lost_review"):
         lines.append(d["lost_review"])
     if d.get("complaints"):
@@ -153,6 +158,8 @@ def digest_text(d: dict) -> str | None:
         lines.append(d["load"])
     if d.get("talent"):
         lines.append(d["talent"])
+    if d.get("stock"):
+        lines.append(d["stock"])
     if d.get("promise_rate"):
         lines.append(d["promise_rate"])
     if d.get("price"):
@@ -178,8 +185,12 @@ async def gather(pool, owner_id: int) -> dict:
     except Exception:
         log.warning("crm_weekly: сделки owner=%s", owner_id, exc_info=True)
     try:
-        why = Counter(str(r["why"]).strip() for r in await pool.fetch(_LOST_WHY_SQL, owner_id) if r["why"])
-        out["lost_why"] = why.most_common(3)
+        # Причины берутся из колонки сделки — той же, по которой считает разбор
+        # на доске. Заметка журнала осталась источником только для потерь,
+        # закрытых до появления колонки: два места не имеют права отвечать на
+        # один вопрос по-разному.
+        from services import crm_loss_reasons as _loss
+        out["lost_why"] = (await _loss.weekly_reasons(pool, owner_id, 7))[:3]
     except Exception:
         log.debug("crm_weekly: причины owner=%s", owner_id, exc_info=True)
     try:
@@ -244,6 +255,11 @@ async def gather(pool, owner_id: int) -> dict:
     except Exception:
         log.debug("crm_weekly: акция owner=%s", owner_id, exc_info=True)
     try:
+        from services import crm_stock
+        out["stock"] = await crm_stock.weekly_line(pool, owner_id)
+    except Exception:
+        log.debug("crm_weekly: остатки owner=%s", owner_id, exc_info=True)
+    try:
         from services import crm_talent
         out["talent"] = await crm_talent.weekly_line(pool, owner_id)
     except Exception:
@@ -286,7 +302,7 @@ async def gather(pool, owner_id: int) -> dict:
     return out
 
 
-def _markup():
+def _markup(mentor_on: bool = False):
     from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, WebAppInfo
     rows = []
     try:
@@ -297,6 +313,9 @@ def _markup():
             rows.append([InlineKeyboardButton(text="💼 Открыть CRM", web_app=WebAppInfo(url=url + "#crm"))])
     except Exception:
         log.debug("crm_weekly: кнопка CRM недоступна", exc_info=True)
+    if mentor_on:
+        # Совет ИИ-наставника (services/crm_mentor) — выключается здесь же.
+        rows.append([InlineKeyboardButton(text="Без советов ИИ", callback_data="crmplan:mentoroff")])
     rows.append([InlineKeyboardButton(text="Не присылать сводку", callback_data="crmplan:weekoff")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
@@ -314,7 +333,15 @@ async def send_due(pool) -> int:
             continue
         if not text:
             continue
-        if await notify_outbox.enqueue(pool, owner, PREF, text, _markup()):
+        tip = None
+        try:
+            from services import crm_mentor
+            tip = await crm_mentor.advice(pool, owner, text)
+        except Exception:
+            log.debug("crm_weekly: совет наставника owner=%s", owner, exc_info=True)
+        if tip:
+            text = text + "\n\n" + tip
+        if await notify_outbox.enqueue(pool, owner, PREF, text, _markup(bool(tip))):
             sent += 1
             continue
         try:

@@ -24,6 +24,8 @@ import asyncio
 import os
 import re
 
+from tests.worker_source import worker_source
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OWNER = 991878
 _LOOP: "asyncio.AbstractEventLoop | None" = None
@@ -145,7 +147,7 @@ def test_a_successful_about_writes_no_error_row(monkeypatch):
 
 
 def _src(name: str) -> str:
-    text = open(os.path.join(ROOT, "services", "op_worker.py"), encoding="utf-8").read()
+    text = worker_source()
     body = re.search(rf"async def {name}\(.*?(?=\nasync def )", text, re.S).group(0)
     # Комментарии вырезаем: разбор «почему не `_journal_done`» сам содержит
     # это имя, и проверка краснела бы на объяснении, а не на коде.

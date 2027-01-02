@@ -18,7 +18,9 @@ import ast
 import functools
 import os
 import re
+
 from tests.miniapp_source import api_source, miniapp_source
+from tests.worker_source import worker_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 HTML = os.path.join(ROOT, "mini_app", "index.html")
@@ -109,8 +111,7 @@ def test_the_pool_slice_is_visible_and_removable():
 
 def test_audit_actions_are_translated():
     """Шесть собственных действий воркера не покрывались opRu."""
-    with open(WORKER, encoding="utf-8") as f:
-        w = f.read()
+    w = worker_source()  # ядро и драйверы (R7)
     own = set()
     for m in re.finditer(r'_audit\(\s*\n?\s*pool,\s*\n?\s*[^,]+,\s*\n?\s*([^,\n]+),', w):
         for lit in re.findall(r'"([a-z_]+)"', m.group(1)):

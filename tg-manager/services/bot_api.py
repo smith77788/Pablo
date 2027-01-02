@@ -86,7 +86,7 @@ def _sem() -> asyncio.Semaphore:
 
 async def _call(
     session: aiohttp.ClientSession, token: str, method: str, *,
-    api_base: str | None = None, **params
+    api_base: str | None = None, retry_ambiguous: bool = True, **params
 ) -> dict:
     """Call Bot API with automatic retry on network errors and 429/5xx.
 
@@ -94,18 +94,46 @@ async def _call(
     Respects Telegram's retry_after header on 429 responses.
     api_base — другой шлюз Bot API (бета), иначе обычный api.telegram.org.
     """
+    if method in {"getUpdates", "setWebhook", "deleteWebhook"}:
+        from services.platform_bot_transport import is_platform_bot_token
+        if is_platform_bot_token(token):
+            return {"ok": False, "error_code": 403, "platform_transport": True,
+                    "description": "Primary bot transport is reserved"}
     url = api_url(token, method, api_base)
     payload = {k: v for k, v in params.items() if v is not None}
     last_error = None
+    # A non-idempotent publication must not let a redirect replay the POST.
+    request_options = {} if retry_ambiguous else {"allow_redirects": False}
+    unknown = {"ok": False, "error_code": 0, "outcome_unknown": True,
+               "description": "Telegram delivery outcome is unknown"}
 
     for attempt in range(_MAX_RETRIES):
         try:
             async with _sem():
                 async with session.post(
-                    url, json=payload, timeout=aiohttp.ClientTimeout(total=15)
+                    url, json=payload, timeout=aiohttp.ClientTimeout(total=15),
+                    **request_options,
                 ) as resp:
                     http_status = resp.status
-                    data = await resp.json()
+                    try:
+                        data = await resp.json()
+                    except ValueError:
+                        if not retry_ambiguous:
+                            return unknown
+                        raise
+
+            if not retry_ambiguous:
+                if not isinstance(data, dict):
+                    return unknown
+                if http_status == 200 and data.get("ok") is True:
+                    return data
+                code = data.get("error_code")
+                # A transport/gateway status is not an explicit Bot API rejection.
+                if not (data.get("ok") is False and type(code) is int
+                        and code == http_status and code in {400, 401, 403, 404, 429}):
+                    return unknown
+                # Let the operation handle confirmed 429 via its cancellation-aware wait.
+                return data
 
             # Ответ не-объектом (шлюз/прокси вместо Telegram) — дальше по коду
             # везде .get(); приводим к понятной форме, а не падаем AttributeError.
@@ -166,6 +194,8 @@ async def _call(
         except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as e:
             # Исключение клиента может содержать полный URL с токеном.
             last_error = type(e).__name__
+            if not retry_ambiguous:
+                return unknown
             if attempt < _MAX_RETRIES - 1:
                 backoff = _BASE_BACKOFF * (2**attempt)
                 log.debug(
@@ -409,6 +439,30 @@ async def set_photo(
     return False
 
 
+async def send_photo_file(session: aiohttp.ClientSession, token: str, chat_id: int,
+                          data: bytes, mime: str = "image/jpeg", caption: str = "") -> bool:
+    """Отправить фото файлом (multipart): для снимка, которого нет в интернете.
+
+    Одна попытка без повторов: это дополнение к ответу (фото товара), и
+    повторная отправка того же снимка клиенту хуже, чем его отсутствие."""
+    form = aiohttp.FormData()
+    form.add_field("chat_id", str(int(chat_id)))
+    if caption:
+        form.add_field("caption", caption)
+        form.add_field("parse_mode", "HTML")
+    ext = {"image/png": "png", "image/webp": "webp"}.get(mime, "jpg")
+    form.add_field("photo", data, filename=f"photo.{ext}", content_type=mime)
+    try:
+        async with _sem():
+            async with session.post(api_url(token, "sendPhoto"), data=form,
+                                    timeout=aiohttp.ClientTimeout(total=60)) as resp:
+                out = await resp.json()
+        return bool(isinstance(out, dict) and out.get("ok"))
+    except (aiohttp.ClientError, asyncio.TimeoutError, OSError, ValueError) as e:
+        log.warning("bot_api sendPhoto файлом не ушло: %s", type(e).__name__)
+        return False
+
+
 async def delete_my_photo(session: aiohttp.ClientSession, token: str) -> bool:
     data = await _call(session, token, "deleteMyPhoto")
     return data.get("ok", False)
@@ -475,6 +529,8 @@ def _updates_conflict(data: dict) -> str | None:
     """
     if data.get("ok"):
         return None
+    if data.get("platform_transport"):
+        return "Обновления системного бота принимает основной диспетчер."
     desc = str(data.get("description") or "").lower()
     if data.get("error_code") == 409 or "webhook is active" in desc:
         return ("У этого бота включён вебхук — Telegram не отдаёт обновления "

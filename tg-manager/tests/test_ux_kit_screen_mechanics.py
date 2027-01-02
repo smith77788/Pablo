@@ -51,14 +51,21 @@ function screen(id, top) {
     classList: {
     _on: new Set(['screen']),
     add(c) { this._on.add(c); }, remove(c) { this._on.delete(c); },
+    toggle(c, on) { if (on) this._on.add(c); else this._on.delete(c); },
     contains(c) { return this._on.has(c); } }};
 }
+// `document.body` нужен `uxSyncTopButton` с ОБЕИХ сторон: метка запаса
+// (`ux-fab-room`) и его РАЗМЕР, который канонная ветка мерит по кнопке и
+// кладёт в переменную стиля. Без заглушек стенд падал с TypeError, то есть
+// переставал видеть заведомо живой код (14.12.2026, слияние).
 const bodyClasses = new Set();
 const bodyVars = {};
 const document = { getElementById: id => made[id] || null,
   body: {
-    classList: { toggle(c, on) { if (on) bodyClasses.add(c); else bodyClasses.delete(c); },
-                 contains: c => bodyClasses.has(c) },
+    classList: {
+      add(c) { bodyClasses.add(c); }, remove(c) { bodyClasses.delete(c); },
+      toggle(c, on) { if (on) bodyClasses.add(c); else bodyClasses.delete(c); },
+      contains: c => bodyClasses.has(c) },
     style: { setProperty(k, v) { bodyVars[k] = v; } },
   } };
 const requestAnimationFrame = fn => fn();

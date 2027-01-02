@@ -39,7 +39,7 @@ log = logging.getLogger(__name__)
 
 # Ставит сама платформа, без участия владельца (выгрузка контактов «как с
 # устройства» сразу после подключения аккаунта и её периодический повтор).
-SYSTEM_OP_TYPES = frozenset({"contacts_push", "contacts_sync"})
+SYSTEM_OP_TYPES = frozenset({"contacts_push", "contacts_sync", "business_bot_connect"})
 
 # Служебные проверки и импорты: полезны, но для владельца ничего не делают —
 # «проверил аккаунты» не то, ради чего он пришёл. Не считаются ни первым
@@ -68,8 +68,8 @@ _DEAD = tuple(sorted(DEAD_STATUSES))
 # Порядок — порядок кнопок выбора. «outreach» — исходный путь: он же
 # действует, пока цель не выбрана, чтобы старые клиенты и бот не ломались.
 GOALS: tuple[tuple[str, str, str], ...] = (
-    ("sell_bot", "🤖 Продавать через бота",
-     "ИИ-менеджер отвечает клиентам в вашем боте и принимает заказы"),
+    ("sell_bot", "🛍 Продавать в Telegram",
+     "Магазин из вашего канала за минуту: бот отвечает и принимает заказы"),
     ("crm", "📇 Вести клиентов в CRM",
      "Контакты из ваших аккаунтов, стадии сделок, напоминания"),
     ("outreach", "📨 Собрать аудиторию и написать ей",
@@ -171,6 +171,7 @@ def build_checklist(
     goal: Optional[str] = None,
     bots: int = 0,
     personas_bound: int = 0,
+    shops: int = 0,
     sales_dialogs: int = 0,
     sales_orders: int = 0,
     contacts: int = 0,
@@ -264,6 +265,9 @@ def build_checklist(
     stored = ({"op_id": first_result.get("id"), "title": _op_title(first_result),
                "ok": _n(first_result.get("ok"))} if first_result else None)
     if chosen == "sell_bot":
+        if shops or not _n(bots):
+            return _shop_checklist(shops=shops, dialogs=sales_dialogs, orders=sales_orders,
+                                   activated_at=activated_at, trial=trial, stored=stored, vault_state=vault_state)
         return _sell_bot_checklist(plan_step, bots=bots, personas_bound=personas_bound,
                                    dialogs=sales_dialogs, orders=sales_orders,
                                    activated_at=activated_at, trial=trial, stored=stored,
@@ -383,6 +387,35 @@ def _finish(goal: str, steps: list, has_result: bool, first_result, activated_at
     }
 
 
+def _shop_checklist(*, shops, dialogs, orders, activated_at, trial, stored=None, vault_state=None) -> dict:
+    """Путь продавца без своего бота (services/sales_shop): магазин → первый заказ.
+
+    Раньше первым шагом был бот из @BotFather с токеном, и продавец терялся на нём."""
+    shops, orders, dialogs = _n(shops), _n(orders), _n(dialogs)
+    has_result = orders > 0 or dialogs > 0 or activated_at is not None
+    steps = [
+        {"id": "shop", "title": "Открыть магазин" if not shops else f"Магазин открыт: {shops}",
+         "hint": "Пришлите боту ссылку на свой канал, прайс или его фото. Витрина соберётся сама, "
+                 "свой бот не нужен.",
+         "done": shops > 0, "optional": False, "cta": "Открыть", "action": {"kind": "open_shop"}},
+        {"id": "first_result", "title": "Первый покупатель",
+         "hint": "Выложите ссылку на магазин в канал и ответьте тем, кто уже спрашивал цену: "
+                 "бот найдёт их в переписке.",
+         "done": has_result, "optional": False, "cta": "К магазину" if shops else None,
+         "action": {"kind": "open_shop"} if shops else None},
+    ]
+    fr = None
+    if orders or dialogs:
+        steps[-1]["title"] = f"Первый заказ получен — {orders}" if orders else "Первый покупатель написал"
+        fr = {"op_id": None, "title": "Первый заказ в магазине" if orders else "Первый покупатель в магазине",
+              "ok": orders or dialogs}
+    elif activated_at is not None:
+        fr = stored
+    if has_result:
+        steps[-1]["cta"] = steps[-1]["action"] = None
+    return _finish("sell_bot", _with_vault(steps, vault_state, after="shop"), has_result, fr, activated_at, trial)
+
+
 def _sell_bot_checklist(plan_step: dict, *, bots, personas_bound, dialogs, orders,
                         activated_at, trial, stored=None, vault_state=None) -> dict:
     """Путь продавца: бот → ИИ-менеджер на нём → подписка → первый диалог.
@@ -392,6 +425,10 @@ def _sell_bot_checklist(plan_step: dict, *, bots, personas_bound, dialogs, order
     """
     bots, personas_bound = _n(bots), _n(personas_bound)
     dialogs, orders = _n(dialogs), _n(orders)
+    if not plan_step["done"] and plan_step["action"] is None:
+        # Триал ещё положен: продавцу его открывает бот, а не аккаунт.
+        plan_step = dict(plan_step, hint="Подключите бота — и ИИ-менеджер с «Входящими» "
+                                         "откроются бесплатно на пробный период.")
     has_result = orders > 0 or dialogs > 0 or activated_at is not None
     steps = [
         {"id": "bot", "title": "Подключить бота" if not bots else f"Ботов подключено: {bots}",
@@ -476,16 +513,36 @@ async def _plan_paid(pool, uid: int) -> bool:
         return True
 
 
+async def _first_bot(pool, uid: int) -> Optional[int]:
+    """Первый живой бот владельца (Telegram id) или None. Сбой — None:
+    триал — подарок, чеклист из-за него не падает."""
+    try:
+        v = await pool.fetchval(
+            "SELECT bot_id FROM managed_bots WHERE added_by=$1 AND is_active IS NOT FALSE "
+            "ORDER BY added_at, id LIMIT 1", uid)
+    except Exception:
+        log.warning("onboarding: first bot read failed uid=%s", uid, exc_info=True)
+        return None
+    return int(v) if v else None
+
+
 async def _plan_state(pool, uid: int, *, alive: bool) -> dict:
     """Тариф + пробный период. Новичку с живым аккаунтом триал выдаётся здесь:
-    чеклист — первое место, где он его видит (services/trial.py)."""
+    чеклист — первое место, где он его видит (services/trial.py).
+
+    Продавцу аккаунт не нужен: без живого аккаунта триал открывает первый
+    подключённый бот (один бот — один триал, см. trial.is_eligible)."""
     from services import trial as _trial
     paid = await _plan_paid(pool, uid)
     granted = None
     if not paid and alive:
         granted = await _trial.maybe_grant(pool, uid)
-        if granted:
-            paid = await _plan_paid(pool, uid)
+    elif not paid:
+        bot_id = await _first_bot(pool, uid)
+        if bot_id:
+            granted = await _trial.maybe_grant(pool, uid, bot_id=bot_id)
+    if granted:
+        paid = await _plan_paid(pool, uid)
     info = available = None
     try:
         info = await _trial.active_trial(pool, uid) if paid else None
@@ -532,6 +589,8 @@ async def _goal_counts(pool, uid: int, goal: Optional[str]) -> dict:
     if goal == "sell_bot":
         sql = {
             "bots": "SELECT COUNT(*) FROM managed_bots WHERE added_by=$1",
+            "shops": "SELECT COUNT(*) FROM sales_shops s JOIN bot_sales_personas p ON p.id=s.persona_id "
+                     "WHERE p.owner_id=$1",
             "personas_bound": "SELECT COUNT(*) FROM bot_sales_personas "
                               "WHERE owner_id=$1 AND bot_id IS NOT NULL",
             "sales_dialogs": "SELECT COUNT(*) FROM bot_sales_dialogs WHERE owner_id=$1",

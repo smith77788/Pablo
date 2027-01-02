@@ -13,6 +13,7 @@ import pytest
 from services import account_manager, postbot
 
 from tests.miniapp_source import py_function
+from tests.worker_source import worker_file_of
 
 
 def _run(coro):
@@ -201,7 +202,7 @@ def test_prepared_text_cannot_bypass_content_safety(monkeypatch):
 
 
 def test_mass_publish_keeps_postbot_reference_atomic():
-    body = py_function("services/op_worker.py", "_exec_mass_publish")
+    body = py_function(worker_file_of("_exec_mass_publish"), "_exec_mass_publish")
 
     assert "postbot_reference = postbot.parse_reference(mp_text)" in body
     assert "not postbot_reference and await _bi.is_user_free_tier" in body
@@ -226,8 +227,8 @@ def test_all_publish_inputs_expose_and_validate_postbot_format():
 
 
 def test_every_miniapp_channel_post_executor_keeps_postbot_atomic():
-    one_channel = py_function("services/op_worker.py", "_exec_bulk_post_to_channel")
-    one_account = py_function("services/op_worker.py", "_exec_bulk_post_chans")
+    one_channel = py_function(worker_file_of("_exec_bulk_post_to_channel"), "_exec_bulk_post_to_channel")
+    one_account = py_function(worker_file_of("_exec_bulk_post_chans"), "_exec_bulk_post_chans")
 
     assert "postbot_reference = postbot.parse_reference(text_to_post)" in one_channel
     assert "_body = text_to_post" in one_channel

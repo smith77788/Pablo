@@ -85,7 +85,7 @@ async def test_complete_sends_exact_spec(monkeypatch):
     assert text == "Привет мир"  # thinking-блок пропущен, текст склеен
     kw = sink["stream_kwargs"]
     assert kw["model"] == "claude-opus-4-8"
-    assert kw["max_tokens"] == 64000
+    assert kw["max_tokens"] == 8000
     assert kw["thinking"] == {"type": "adaptive"}
     assert kw["output_config"] == {"effort": "xhigh"}
     assert kw["system"] == "СИСТЕМА"
@@ -103,23 +103,76 @@ def test_max_tokens_env_override(monkeypatch):
     monkeypatch.setenv("ANTHROPIC_MAX_TOKENS", "32000")
     assert ai_claude._max_tokens() == 32000
     monkeypatch.setenv("ANTHROPIC_MAX_TOKENS", "не-число")
-    assert ai_claude._max_tokens() == 64000  # битое значение → дефолт
+    assert ai_claude._max_tokens() == 8000  # битое значение → дефолт
 
 
-# ── spintax_ai предпочитает Claude, но делает failover ───────────────────────
-async def test_spintax_prefers_claude(monkeypatch):
+def test_the_default_model_is_the_cheap_one(monkeypatch):
+    """23.12.2026 счёт Anthropic опустел: всё шло через самую дорогую модель с
+    рассуждениями effort=high и потолком 64000. Владелец 27.12: кредитов
+    должно хватать на всё — по умолчанию дешёвая модель и умеренный effort."""
+    import importlib
+    for name in ("ANTHROPIC_MODEL", "ANTHROPIC_CHAT_MODEL", "ANTHROPIC_EFFORT",
+                 "ANTHROPIC_MAX_TOKENS"):
+        monkeypatch.delenv(name, raising=False)
+    mod = importlib.reload(ai_claude)
+    try:
+        assert "haiku" in mod.MODEL and "haiku" in mod.CHAT_MODEL
+        assert mod.EFFORT == "medium" and mod.CHAT_EFFORT == "low"
+        assert mod._max_tokens() == 8000
+    finally:
+        importlib.reload(ai_claude)
+
+
+# ── spintax_ai: сперва бесплатные модели, Claude — в запас ──────────────────
+async def test_spintax_prefers_free_models(monkeypatch):
+    """27.12.2026 владелец: «Я же говорил использовать бесплатные модели».
+    Раньше Claude шёл первым и опустошил счёт."""
     import services.spintax_ai as spin
 
     async def fake_claude(system, user):
-        return "ОТ CLAUDE"
+        raise AssertionError("бесплатная модель ответила — Claude не нужен")
+
+    async def free(system, user, providers):
+        return "БЕСПЛАТНО"
 
     monkeypatch.setattr(ai_claude, "enabled", lambda: True)
     monkeypatch.setattr(ai_claude, "complete", fake_claude)
-    # если Claude ответил — openai-провайдеры не трогаем
-    monkeypatch.setattr(spin, "configured_providers", lambda: (_ for _ in ()).throw(
-        AssertionError("не должно вызываться, Claude ответил")))
+    monkeypatch.setattr(spin, "configured_providers", lambda: ["groq"])
+    monkeypatch.setattr(spin, "_free_complete", free)
+    assert await spin.complete("s", "u") == "БЕСПЛАТНО"
 
+
+async def test_spintax_falls_back_to_claude_only_when_allowed(monkeypatch):
+    import services.spintax_ai as spin
+    from services.spintax_service import SpintaxServiceError
+
+    strict_attempts = []
+    claude_calls = []
+
+    async def fake_claude(system, user):
+        claude_calls.append((system, user))
+        return "ОТ CLAUDE"
+
+    async def free_fails(system, user, providers, *, strict_free=False):
+        strict_attempts.append(strict_free)
+        raise SpintaxServiceError("бесплатные молчат")
+
+    async def none(*a, **k):
+        return None
+    monkeypatch.setattr(spin.llm_gate, "blocked_until", none)
+    monkeypatch.setattr(spin.llm_gate, "note_ok", none)
+    monkeypatch.setattr(ai_claude, "enabled", lambda: True)
+    monkeypatch.setattr(ai_claude, "complete", fake_claude)
+    monkeypatch.setattr(spin, "configured_providers", lambda: ["groq"])
+    monkeypatch.setattr(spin, "_free_complete", free_fails)
     assert await spin.complete("s", "u") == "ОТ CLAUDE"
+    assert strict_attempts == [False]
+    assert claude_calls == [("s", "u")]
+    # Автоматика (посты вирт. администратора, комментарии) в Claude не ходит.
+    with pytest.raises(SpintaxServiceError, match="бесплатные молчат"):
+        await spin.complete("s", "u", paid_fallback=False)
+    assert strict_attempts == [False, True]
+    assert claude_calls == [("s", "u")]
 
 
 async def test_spintax_failover_when_claude_empty(monkeypatch):
@@ -129,12 +182,24 @@ async def test_spintax_failover_when_claude_empty(monkeypatch):
     async def empty_claude(system, user):
         return "   "  # пусто → failover
 
+    async def none(*a, **k):
+        return None
+    monkeypatch.setattr(spin.llm_gate, "blocked_until", none)
+    monkeypatch.setattr(spin.llm_gate, "note_call", none)
     monkeypatch.setattr(ai_claude, "enabled", lambda: True)
     monkeypatch.setattr(ai_claude, "complete", empty_claude)
     monkeypatch.setattr(spin, "configured_providers", lambda: [])  # нет openai-провайдеров
 
     with pytest.raises(SpintaxServiceError):
         await spin.complete("s", "u")
+
+
+def test_automatic_writers_never_pay():
+    import inspect
+
+    from services import ai_comment_engine, channel_admin
+    assert "paid_fallback=False" in inspect.getsource(channel_admin._default_complete)
+    assert "paid_fallback=False" in inspect.getsource(ai_comment_engine.generate_comment)
 
 
 async def test_spintax_no_ai_configured(monkeypatch):

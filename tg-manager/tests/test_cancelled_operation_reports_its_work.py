@@ -27,8 +27,9 @@ import os
 import re
 
 import pytest
+from services import op_status, op_worker
 
-from services import op_worker, op_status
+from tests.worker_source import top_level_end, worker_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -39,9 +40,9 @@ def _read(rel: str) -> str:
 
 
 def _run_op_task_body() -> str:
-    ow = _read("services/op_worker.py")
+    ow = worker_source()
     start = ow.index("async def _run_op_task(")
-    return ow[start:ow.index("async def _exec_bulk_bot_edit")]
+    return ow[start:top_level_end(ow, "_run_op_task")]
 
 
 class _FakePool:
@@ -72,7 +73,8 @@ def spies(monkeypatch):
     """Перехватываем все четыре канала итога, чтобы видеть, куда дошла отмена."""
     seen: dict = {"metric": [], "compliance": [], "spine": []}
 
-    from services import metrics as _m, compliance_engine as _ce
+    from services import compliance_engine as _ce
+    from services import metrics as _m
     from services.organism import spine as _spine
 
     monkeypatch.setattr(_m, "inc", lambda name, labels=None: seen["metric"].append(
@@ -174,7 +176,8 @@ def test_the_first_finish_time_is_kept():
 
 def test_side_channels_cannot_break_the_status_write(monkeypatch):
     """Метрика, аудит и шина — вспомогательные: их сбой не роняет закрытие."""
-    from services import metrics as _m, compliance_engine as _ce
+    from services import compliance_engine as _ce
+    from services import metrics as _m
     from services.organism import spine as _spine
 
     def _boom(*a, **k):

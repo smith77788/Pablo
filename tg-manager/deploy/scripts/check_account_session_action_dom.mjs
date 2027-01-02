@@ -41,7 +41,7 @@ for (const width of [320,390]) {
     if(route.endsWith('/sessions')){
       const id=route.split('/')[4];
       gets.push(id);
-      return r.fulfill({json:{ok:true,can_close:canClose,sessions:[{hash,device:id===ids[0]?'Устройство A':'Устройство B'}]}});
+      return r.fulfill({json:{ok:true,can_close:canClose,sessions:[{hash,device:id===ids[0]?'Устройство A':'Устройство B',trusted:false,official:true}]}});
     }
     if(route.startsWith('/api/miniapp/') && req.method()!=='GET'){
       if(!/\/(?:session\/(?:trust|close)|security\/close_foreign)$/.test(route)) return r.abort();

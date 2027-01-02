@@ -17,10 +17,13 @@ import ast
 import pathlib
 import sys
 
+from tests.worker_source import worker_source
+
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-OPW = (ROOT / "services" / "op_worker.py").read_text(encoding="utf-8")
+OPW = worker_source()  # ядро и драйверы (R7)
 sys.path.insert(0, str(ROOT / "tests"))
 from miniapp_source import api_function, js_function  # noqa: E402  (ручка в любом модуле API-слоя)
+
 JS = (ROOT / "mini_app" / "screens" / "shield_check.js").read_text(encoding="utf-8")
 
 

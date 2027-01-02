@@ -35,6 +35,8 @@ import random
 import re
 from typing import Any, Optional
 
+from services import owner_time as _ot
+
 log = logging.getLogger(__name__)
 
 # ── Темп/пороги ───────────────────────────────────────────────────────────────
@@ -50,7 +52,16 @@ _MAX_RECHECKS = 8            # после стольких безуспешны�
 # частить бессмысленно и подозрительно; растягиваем интервал.
 _RECHECK_BACKOFF_H = (6, 12, 24, 24, 48, 48, 72, 72)
 
-_DEAD_STATUSES = ("banned", "deactivated", "deleted", "session_expired")
+# Терминальное для реабилитации — то, что НЕ снимается апелляцией и прогревом:
+# безвозвратно потерянные плюс просроченная сессия. Набор берём из словаря
+# статусов (services/account_status.py), а не переписываем рядом: словарь
+# разбит на группы именно для этого, и седьмой статус иначе тихо выпал бы
+# отсюда, продолжая кружить в реабилитации. Спам-блок и заморозка сюда НЕ
+# входят намеренно — ими реабилитация как раз и занимается.
+from services import account_status as _acc_vocab  # словарь статусов: без зависимостей, цикла нет
+
+_DEAD_STATUSES = tuple(sorted(
+    _acc_vocab.LOST_STATUSES | _acc_vocab.SESSION_STATUSES))
 
 # Заморозка — не «мёртвый» и не спам-блок. Аккаунт в режиме «только чтение»
 # снимается ТОЛЬКО апелляцией, которую подаёт сам владелец: @SpamBot ведёт в
@@ -614,7 +625,7 @@ async def _process(pool, r: dict) -> None:
         await _log_event(pool, acc_id, owner_id, "appeal", st or "")
         if rel:
             await _log_event(pool, acc_id, owner_id, "release_date", "",
-                             rel.strftime("%d.%m.%Y %H:%M UTC"))
+                             await _ot.show(pool, owner_id, rel))
         return
 
     if phase == "warming":
@@ -690,7 +701,7 @@ async def _process(pool, r: dict) -> None:
             kind = "temp"
             if not release_at or rel != release_at:
                 await _log_event(pool, acc_id, owner_id, "release_date", "",
-                                 rel.strftime("%d.%m.%Y %H:%M UTC"))
+                                 await _ot.show(pool, owner_id, rel))
         rel_eff = rel or release_at
         await _log_event(pool, acc_id, owner_id, "recheck",
                          status if status != "spamblock" else (kind or "spamblock"))
@@ -976,7 +987,9 @@ async def notify_terminal(pool, bot) -> int:
                 build_terminal_alert(
                     name, r["phase"], r["attempts"],
                     frozen=str(r.get("acc_status") or "").lower() == "frozen"),
-                dedup_key=f"rehab:{r['acc_id']}:{r['phase']}")
+                dedup_key=f"rehab:{r['acc_id']}:{r['phase']}",
+                # «Освобождён» — аккаунт вернулся сам, только лента.
+                miniapp_feed_only=(r["phase"] == "freed"))
             sent += 1
         except _SkipNotify:
             pass
@@ -1124,7 +1137,7 @@ async def record_manual_appeal(pool, owner_id: int, acc_id: int, status: str,
         await _log_event(pool, acc_id, owner_id, "manual_appeal", status)
         if release_at is not None:
             await _log_event(pool, acc_id, owner_id, "release_date", "",
-                             release_at.strftime("%d.%m.%Y %H:%M UTC"))
+                             await _ot.show(pool, owner_id, release_at))
     except Exception as e:
         log.warning("rehab: ручная аппеляция acc=%s не учтена: %s", acc_id, e)
 
@@ -1242,6 +1255,24 @@ async def list_for_owner(pool, owner_id: int, limit: int = 100,
     return out
 
 
+# Условие «кому положена ещё попытка» — ОДНО на перезапуск и на его счёт.
+# Экран прикидывал объём как «застрявшие минус замороженные», но заморозку
+# отсекают ДВА признака (acc_status и пометка в журнале), и прикидка
+# расходилась с делом: кнопка показывалась там, где перезапускать было некого.
+_STUCK_RESTARTABLE_SQL = (
+    "a.id = r.acc_id AND r.owner_id=$1 AND r.phase='stuck'"
+    " AND COALESCE(a.acc_status,'active') <> 'frozen'"
+    " AND COALESCE(r.note,'') <> $2")
+
+
+async def count_restartable_stuck(pool, owner_id: int) -> int:
+    """Сколько застрявших аккаунтов реально получат ещё попытку."""
+    return int(await pool.fetchval(
+        "SELECT count(*) FROM account_rehab_state r"
+        " JOIN tg_accounts a ON " + _STUCK_RESTARTABLE_SQL,
+        owner_id, _FROZEN_NOTE) or 0)
+
+
 async def restart_all_stuck(pool, owner_id: int) -> int:
     """Дать ещё одну попытку всем, кого автоматика отдала на разбор.
 
@@ -1256,9 +1287,7 @@ async def restart_all_stuck(pool, owner_id: int) -> int:
                   next_action_at = now() + make_interval(secs => (random()*3600)::int),
                   updated_at=now()
              FROM tg_accounts a
-            WHERE a.id = r.acc_id AND r.owner_id=$1 AND r.phase='stuck'
-              AND COALESCE(a.acc_status,'active') <> 'frozen'
-              AND COALESCE(r.note,'') <> $2
+            WHERE """ + _STUCK_RESTARTABLE_SQL + """
           RETURNING r.acc_id""",
         owner_id, _FROZEN_NOTE)
     for r in rows:
@@ -1293,6 +1322,9 @@ async def rehab_overview(pool, owner_id: int) -> dict[str, Any]:
         "frozen": 0,
         "relapses": 0,
         "waiting_release": 0,
+        # Объём кнопки «ещё попытка всем застрявшим» — тем же условием, что и
+        # сам перезапуск, а не разницей двух плиток.
+        "restartable": 0,
     }
     try:
         st = await pool.fetchrow(
@@ -1313,6 +1345,8 @@ async def rehab_overview(pool, owner_id: int) -> dict[str, Any]:
             out["frozen"] = int(st["frozen"] or 0)
             out["relapses"] = int(st["relapses"] or 0)
             out["waiting_release"] = int(st["waiting_release"] or 0)
+        if stuck:
+            out["restartable"] = await count_restartable_stuck(pool, owner_id)
     except Exception:
         log.debug("rehab: расширенная сводка не получена owner=%s", owner_id)
     return out

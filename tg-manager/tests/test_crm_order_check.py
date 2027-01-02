@@ -126,3 +126,22 @@ def test_crm_sql_is_scoped_and_read_only():
     for st in C.OPEN_STAGES:
         assert f"'{st}'" in C._DEAL_SQL
     assert "who = 'us'" in C._PROMISES_SQL and "status = 'open'" in C._PROMISES_SQL
+
+
+def test_pact_amount_mismatch_is_flagged():
+    from services import crm_order_check as oc
+    crm = {"order_cents": 30_000, "currency": "UAH",
+           "pact": {"cents": 15_000, "quote": "давайте 3 шт по 50 к пятнице"}}
+    found = oc.reasons(30_000, [], 1, 1, False, crm)
+    assert any("а по договорённости 150 UAH («давайте 3 шт по 50 к пятнице»)" in f for f in found)
+    crm_ok = dict(crm, pact={"cents": 29_000, "quote": "x"})
+    assert not any("договорённости" in f for f in oc.reasons(30_000, [], 1, 1, False, crm_ok))
+    long_q = {"cents": 1, "quote": "<" * 80}
+    t = "; ".join(oc.reasons(30_000, [], 1, 1, False, dict(crm, pact=long_q)))
+    assert "&lt;" in t and "…" in t
+
+
+def test_pact_sql_scoped_to_owner():
+    from services import crm_order_check as oc
+    assert "p.owner_id = $1" in oc._PACT_SQL and "uc.telegram_user_id = $2" in oc._PACT_SQL
+    assert "'agreed'" in oc._PACT_SQL and "30 days" in oc._PACT_SQL

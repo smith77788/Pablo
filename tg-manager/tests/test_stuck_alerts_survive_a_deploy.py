@@ -25,6 +25,8 @@ import pytest
 
 from services import op_worker
 
+from tests.worker_source import worker_file_of
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
@@ -128,7 +130,7 @@ def test_the_memory_set_is_gone():
     # окно промахнулось — «искомого нет» стало бы правдой, и отрицательная
     # проверка ниже выключилась бы молча (храповик
     # test_no_silently_disabled_guards ловит ровно это).
-    seg = _func_source("services/op_worker.py", "_watchdog_alerts")
+    seg = _func_source(worker_file_of("_watchdog_alerts"), "_watchdog_alerts")
     assert "notify_dedup_ok(" in seg, "анти-повтор алертов не персистентный"
     assert ".clear()" not in seg, (
         "множество объявленных чистится целиком — на следующем тике все "

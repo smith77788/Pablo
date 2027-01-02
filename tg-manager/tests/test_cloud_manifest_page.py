@@ -57,6 +57,13 @@ def test_cloud_manifest_uses_bounded_owner_reads_and_preserves_unknown_health(mo
             assert [f["min_replicas"] for f in (await r.json())["files"]] == [None, None]
             pool.manifest = False
             r = await client.get(path, headers=headers)
-            assert r.status == 500 and len(pool.calls) == 6
+            # Хранилище не ответило (фикстура бросает TimeoutError) — это 503,
+            # а не 500: ручка переведена на services/owner_reason, который
+            # отличает «сервис не ответил, повтор имеет смысл» от «ошибка в
+            # нас». Прежде здесь стояла немая пятисотка на любой сбой.
+            assert r.status == 503 and len(pool.calls) == 6
+            failed = await r.json()
+            assert failed.get("code") and failed.get("error"), (
+                "сбой вернулся без причины — экран снова скажет «Повторите позже»")
 
     asyncio.run(go())

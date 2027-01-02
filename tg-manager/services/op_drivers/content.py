@@ -12,6 +12,8 @@ import asyncpg
 import json
 import random
 
+from services import outcome_codes as _outcomes
+
 
 async def _exec_content_clone(
     pool: asyncpg.Pool,
@@ -92,9 +94,9 @@ async def _exec_content_clone(
     async def _log_tgt(step: int, key: str, ok: bool, msg: str = "") -> None:
         await _w._journal_write(
             pool,
-            "INSERT INTO operation_log(op_id, step_num, target, status, message) "
-            "VALUES($1,$2,$3,$4,$5)",
-            op_id, step, key, "ok" if ok else "error", (msg or None),
+            "INSERT INTO operation_log(op_id, step_num, target, status, message, outcome) "
+            "VALUES($1,$2,$3,$4,$5,$6)",
+            op_id, step, key, "ok" if ok else "error", (_jm := msg or None), _outcomes.infer("ok" if ok else "error", _jm),
             log_ctx=f"[content_clone_log op={op_id}]",
         )
 
@@ -226,6 +228,11 @@ async def _exec_ai_comment(
     if not channels:
         return {"status": "failed", "summary": "⚠️ Не указаны каналы"}
 
+    from services import spintax_ai
+    if spintax_ai.unavailable_reason():
+        # До аккаунтов: иначе они вступали бы в чаты, чтобы ничего не написать.
+        return {"status": "failed", "summary": "⚠️ " + spintax_ai.unavailable_reason()}
+
     # Гард безопасности контента (ниша — единственный пользовательский текст;
     # сам коммент генерит LLM под постом, но нишу проверяем как контекст-инструкцию).
     verdict = await content_safety.enforce(
@@ -329,8 +336,8 @@ async def _exec_ai_comment(
                 err = (res.get("error") or "")
                 await _w._journal_write(
                     pool,
-                    "INSERT INTO operation_log(op_id, step_num, target, status, message, acc_id) "
-                    "VALUES($1,$2,$3,'error',$4,$5)", op_id, idx, ref, err[:200], int(acc["id"]))
+                    "INSERT INTO operation_log(op_id, step_num, target, status, message, acc_id, outcome) "
+                    "VALUES($1,$2,$3,'error',$4,$5,$6)", op_id, idx, ref, (_jm := err[:200]), int(acc["id"]), _outcomes.classify_message(_jm))
                 if "FloodWait" in err or "flood" in err.lower():
                     await _w._pause_watching_for_cancel(pool, op_id, 30, "ai_comment_flood")
                 # Спам-блок, которому Telegram закрыл ещё и публичные группы:
@@ -358,6 +365,22 @@ async def _exec_ai_comment(
                   if fail_count else ""))
     return {"status": "done", "ok": ok_count, "failed": fail_count,
             "comments": comments_total, "summary": summary}
+
+
+def niche_asset_journal_row(op_id: int, step: int, asset: dict) -> tuple:
+    """Строка журнала по одному найденному чату или каналу радара ниши. ЧИСТАЯ."""
+    kind = "чат" if asset.get("kind") == "group" else "канал"
+    title = " ".join(str(asset.get("title") or "").split())[:80]
+    uname = str(asset.get("username") or "")
+    target = f"@{uname}" if uname else (title or f"#{asset.get('tg_id')}")
+    parts = [kind]
+    if title and uname:
+        parts.append(title)
+    parts.append(f"участников: {int(asset.get('members') or 0)}")
+    kw = " ".join(str(asset.get("keyword") or "").split())[:60]
+    if kw:
+        parts.append(f"по слову «{kw}»")
+    return (int(op_id), int(step), target[:200], "ok", " · ".join(parts)[:300], _outcomes.OK)
 
 
 async def _exec_niche_scan(
@@ -423,6 +446,16 @@ async def _exec_niche_scan(
         return {"status": "failed", "summary": f"⚠️ Поиск не удался: {str(exc)[:120]}"}
 
     saved = await niche_radar.save_assets(pool, owner_id, int(campaign["id"]), assets)
+    # Журнал — выдача поиска, строка на найденный чат или канал. Поиск — чтение:
+    # повтор операции стирает прошлую выдачу и пишет свежую, без дублей строк.
+    await _w._safe_execute(pool, "DELETE FROM operation_log WHERE op_id=$1", op_id)
+    if assets:
+        await _w._journal_writemany(
+            pool,
+            "INSERT INTO operation_log(op_id, step_num, target, status, message, outcome) "
+            "VALUES($1,$2,$3,$4,$5,$6)",
+            [niche_asset_journal_row(op_id, i, a) for i, a in enumerate(assets, 1)],
+            log_ctx=f"[niche_scan op={op_id}]", where="niche_scan")
     await _w._safe_execute(
         pool, "UPDATE niche_campaigns SET last_scan_at=NOW() WHERE id=$1", int(campaign["id"]))
     stats = await niche_radar.campaign_stats(pool, owner_id, int(campaign["id"]))
@@ -473,6 +506,13 @@ async def _exec_niche_presence(
               if a in ("join", "comment", "reaction")]
     if not wanted:
         return {"status": "failed", "summary": "⚠️ Не выбрано ни одного действия"}
+    from services import spintax_ai
+    no_ai = spintax_ai.unavailable_reason() if "comment" in wanted else ""
+    if no_ai:
+        # Вступления и реакции модели не требуют — делаем их, а не ничего.
+        wanted = [a for a in wanted if a != "comment"]
+        if not wanted:
+            return {"status": "failed", "summary": "⚠️ " + no_ai}
     acc_count = max(1, min(int(params.get("acc_count") or 3), 10))
 
     verdict = await content_safety.enforce(
@@ -558,8 +598,8 @@ async def _exec_niche_presence(
                         # Забанен или приватный — повтор ничего не изменит.
                         await _w._journal_write(
                             pool,
-                            "INSERT INTO operation_log(op_id, step_num, target, status, message) "
-                            "VALUES($1,$2,$3,'skip',$4)", op_id, idx, str(aid), err[:200])
+                            "INSERT INTO operation_log(op_id, step_num, target, status, message, outcome) "
+                            "VALUES($1,$2,$3,'skip',$4,$5)", op_id, idx, str(aid), err[:200], _outcomes.SKIPPED_DEDUP)
                     failed += 1
                     if "flood" in err.lower():
                         await _w._pause_watching_for_cancel(pool, op_id, 60, "niche_join_flood")
@@ -645,6 +685,8 @@ async def _exec_niche_presence(
     summary = "🤝 Присутствие в нише: " + (", ".join(parts) if parts else "действий не вышло")
     if failed:
         summary += f"\n⚠️ Не удалось: {failed}"
+    if no_ai:
+        summary += f"\n💬 Комментарии пропущены. {no_ai}"
     if cancelled:
         return {"status": "cancelled", "ok": done, "failed": failed,
                 "summary": "🛑 Остановлено. " + summary}
@@ -1016,10 +1058,10 @@ async def _exec_niche_growth_post(
             for i, g in enumerate(groups, 1):
                 await _w._journal_write(
                     pool,
-                    "INSERT INTO operation_log(op_id, step_num, target, status, message) "
-                    "VALUES($1,$2,$3,'ok',$4)", op_id, i,
+                    "INSERT INTO operation_log(op_id, step_num, target, status, message, outcome) "
+                    "VALUES($1,$2,$3,'ok',$4,$5)", op_id, i,
                     g.get("join_ref") or str(g.get("id") or ""),
-                    (f"найдена: {g.get('title') or ''} · участников: {int(g.get('members') or 0)}")[:200],
+                    (f"найдена: {g.get('title') or ''} · участников: {int(g.get('members') or 0)}")[:200], _outcomes.OK,
                     log_ctx=f" op={op_id}", where="niche_growth_preview")
             lines = [f"• {g.get('title') or g.get('join_ref')} ({g.get('join_ref')}, "
                      f"{int(g.get('members') or 0)} уч.)" for g in groups[:15]]
@@ -1112,9 +1154,9 @@ async def _exec_niche_growth_post(
                     err_count += 1
                     await _w._journal_write(
                         pool,
-                        "INSERT INTO operation_log(op_id, step_num, target, status, message) "
-                        "VALUES($1,$2,$3,'error',$4)", op_id, idx + 1, join_ref,
-                        (f"не удалось вступить: {join_result.get('error')}")[:200],
+                        "INSERT INTO operation_log(op_id, step_num, target, status, message, outcome) "
+                        "VALUES($1,$2,$3,'error',$4,$5)", op_id, idx + 1, join_ref,
+                        (_jm := (f"не удалось вступить: {join_result.get('error')}")[:200]), _outcomes.classify_message(_jm),
                         log_ctx=f" op={op_id}", where="niche_growth_join")
                     await _w._safe_execute(
                         pool,
@@ -1237,10 +1279,10 @@ async def _exec_niche_growth_post(
                     err_count += 1
                     await _w._journal_write(
                         pool,
-                        "INSERT INTO operation_log(op_id, step_num, target, status, message) "
-                        "VALUES($1,$2,$3,'error',$4)", op_id, idx + 1, join_ref,
-                        (f"{grp_title}: публикация не прошла — "
-                         f"{post_result.get('error')}")[:200],
+                        "INSERT INTO operation_log(op_id, step_num, target, status, message, outcome) "
+                        "VALUES($1,$2,$3,'error',$4,$5)", op_id, idx + 1, join_ref,
+                        (_jm := (f"{grp_title}: публикация не прошла — "
+                         f"{post_result.get('error')}")[:200]), _outcomes.classify_message(_jm),
                         log_ctx=f" op={op_id}", where="niche_growth_post")
                 else:
                     ok_count += 1
@@ -1498,9 +1540,9 @@ async def _exec_clone_adapt(
                     "AND status='error'", op_id, label, log_ctx=f" clone_adapt op={op_id}")
                 await _w._journal_write(
                     pool,
-                    "INSERT INTO operation_log(op_id, step_num, target, status, message) "
-                    "VALUES($1,$2,$3,'error',$4)",
-                    op_id, step_no, label, f"{summary_line}. {reasons}"[:900],
+                    "INSERT INTO operation_log(op_id, step_num, target, status, message, outcome) "
+                    "VALUES($1,$2,$3,'error',$4,$5)",
+                    op_id, step_no, label, (_jm := f"{summary_line}. {reasons}"[:900]), _outcomes.classify_message(_jm),
                     log_ctx=f" clone_adapt op={op_id}")
             await _w._mark_progress(pool, op_id, step_no)
             # Пауза между ботами бережёт лимиты Bot API на setMy*; отмену

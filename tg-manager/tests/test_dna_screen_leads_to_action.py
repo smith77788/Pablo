@@ -20,7 +20,9 @@ from __future__ import annotations
 
 import os
 import re
+
 from tests.miniapp_source import miniapp_source
+from tests.worker_source import worker_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 HTML = miniapp_source()
@@ -76,11 +78,19 @@ def test_the_segment_conditions_live_in_exactly_one_place():
     keys = frozenset(re.findall(r'"(\w+)":\s*" AND', blocks[0]))
     assert keys == {"active_7d", "active_30d", "inactive_14d"}, sorted(keys)
     for rel in SEG_USERS:
-        src = _src(rel)
+        # Воркер — ядро вместе с драйверами services/op_drivers (R7).
+        src = worker_source() if rel == "services/op_worker.py" else _src(rel)
         assert not SEG_BLOCK.findall(src), (
             f"{rel}: словарь сегментов списан себе заново — сводите его к "
             f"{SEG_HOME}")
-        assert "BROADCAST_SEGMENTS" in src, (
+        # 13.12.2026: у сегмента по ТЕГУ есть параметр, а таблица окон его
+        # держать не может, поэтому дверь стала функцией
+        # (`segment_clause` / `is_subset_segment` / `is_known_segment`).
+        # Правило то же — сегменты берутся из общего дома, а не из своей
+        # копии, — но теперь общим может быть и имя функции.
+        assert any(name in src for name in (
+            "BROADCAST_SEGMENTS", "segment_clause", "is_subset_segment",
+            "is_known_segment")), (
             f"{rel}: общий список не импортируется, а сегменты где-то берутся")
 
 

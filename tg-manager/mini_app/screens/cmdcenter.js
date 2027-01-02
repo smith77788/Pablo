@@ -1,6 +1,6 @@
 // ── Экран "Командный центр" (screens/cmdcenter.js) ─────────────────────────
 // Визуальный дашборд оператора: аккаунты по статусам (кольцо), здоровье
-// прокси-пула (бары), health-гейдж (trust_score), поток операций за 7 дней
+// прокси-пула (бары), гейдж здоровья (единый пульс), поток операций за 7 дней
 // (спарклайн). Данные — один запрос /api/miniapp/dashboard/visual.
 //
 // Зависит от глобальных хелперов основного <script> index.html (push, api,
@@ -46,7 +46,7 @@ function _ccEnsureScreen() {
       '<div class="hdr-title">📊 Командный центр</div>' +
       '<button class="hdr-burger" type="button" onclick="openCmdCenter()" aria-label="Обновить" title="Обновить">⟳</button>' +
     '</div>' +
-    '<div class="sb"><div id="ccBody" style="padding:4px 0">' +
+    '<div class="sb"><div id="ccBody" style="padding:4px 16px">' +
       '<div class="spin-wrap"><div class="spin"></div></div>' +
     '</div></div>';
   // Тот же родитель, что и у остальных экранов — наследуем раскладку/позицию.
@@ -92,7 +92,7 @@ function _ccOnTop() {
 }
 
 function _ccAutoRow() {
-  const t = new Date().toLocaleTimeString('ru-RU', {hour: '2-digit', minute: '2-digit'});
+  const t = dt(Date.now(), {hour: '2-digit', minute: '2-digit'});
   return '<label style="display:flex;gap:8px;align-items:center;font-size:var(--fs-sm);color:var(--hint);margin:0 2px 10px">' +
     '<input type="checkbox" id="ccAuto"' + (_ccAutoOn() ? ' checked' : '') + ' onchange="ccSetAuto(this.checked)">' +
     '<span style="flex:1">Обновлять каждую минуту</span><span id="ccUpdated">обновлено в ' + t + '</span></label>';
@@ -129,7 +129,7 @@ async function _ccTick() {
 
 function _ccCard(title, inner) {
   return '<div style="background:var(--card,var(--bg-input));border-radius:14px;' +
-    'padding:14px;margin-bottom:12px;box-shadow:0 1px 4px rgba(0,0,0,.06)">' +
+    'padding:12px;margin-bottom:10px;box-shadow:0 1px 4px rgba(0,0,0,.06)">' +
     '<div style="font-weight:700;font-size:var(--fs-md);margin-bottom:10px;color:var(--fg)">' +
     esc(title) + '</div>' + inner + '</div>';
 }
@@ -218,7 +218,11 @@ function _ccRender(d) {
         // композера («Вставить шаблон» в кампании).
         return `<div${tap} style="${cur}display:flex;align-items:center;gap:6px;font-size:var(--fs-sm);margin:0;padding:9px 0;min-height:34px;box-sizing:border-box">` +
           `<span style="width:10px;height:10px;border-radius:3px;background:${st.c};flex:0 0 auto"></span>` +
-          `<span style="color:var(--hint);flex:1">${esc(st.label)}</span>` +
+          // `flex:1` без `min-width:0` не даёт строке сжиматься: на экране 320 точек
+          // длинная подпись выталкивала шеврон за правый край (обход 25.12.2026
+          // видел его обрезанным на 9 точек). Подпись урезается многоточием —
+          // шеврон остаётся на экране.
+          `<span style="color:var(--hint);flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(st.label)}</span>` +
           `<span style="font-weight:700;color:var(--fg)">${a.count}</span>` +
           (st.go ? '<span style="color:var(--hint)">\u203a</span>' : '') + '</div>';
       }).join('')
@@ -242,19 +246,19 @@ function _ccRender(d) {
     '<div style="font-size:var(--fs-xs);color:var(--hint);margin-top:6px">Всего прокси: ' +
     `<b>${pt}</b> · нажмите на строку, чтобы открыть пул</div>`);
 
-  // ── Health-гейдж (trust_score 0–100) ──
+  // ── Здоровье: единый пульс аккаунтов, как на главной ──
   const avg = hl.avg || 0;
   const hTotal = (hl.good || 0) + (hl.warn || 0) + (hl.bad || 0);
   const gcol = avg >= 70 ? '#3bb6a6' : avg >= 40 ? '#f59e0b' : '#ef4444';
   const gauge = _ccDonut([{ value: avg, color: gcol }, { value: 100 - avg, color: 'rgba(0,0,0,0)' }],
-                         String(avg), 'доверие');
+                         String(avg), 'здоровье');
   const healthCard = _ccCard('❤️ Здоровье сетки',
     '<div style="display:flex;align-items:center;gap:12px">' +
     '<div onclick="openHealth()" role="button" tabindex="0" style="cursor:pointer">' + gauge + '</div>' +
     '<div style="flex:1">' +
-    _ccBar('Здоровы (≥70)', hl.good || 0, hTotal, '#3bb6a6', 'openHealth()') +
-    _ccBar('Внимание (40–69)', hl.warn || 0, hTotal, '#f59e0b', 'openHealth()') +
-    _ccBar('Риск (<40)', hl.bad || 0, hTotal, '#ef4444', 'openHealth()') +
+    _ccBar('Здоровы', hl.good || 0, hTotal, '#3bb6a6', 'openHealth()') +
+    _ccBar('Под риском', hl.warn || 0, hTotal, '#f59e0b', 'openHealth()') +
+    _ccBar('Карантин', hl.bad || 0, hTotal, '#ef4444', 'openHealth()') +
     '</div></div>');
 
   // ── Операции за 7 дней (спарклайн-бары) ──

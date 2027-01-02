@@ -29,6 +29,7 @@ import re
 
 import pytest
 
+from tests.worker_source import worker_source
 
 
 @pytest.fixture(autouse=True)
@@ -227,7 +228,7 @@ def test_rebalance_never_gives_back_below_the_minimum():
 def test_mass_invite_calls_rebalance_periodically_not_every_batch():
     """Статическая проверка: вызов встроен в основной цикл mass_invite и
     троттлится по времени — иначе каждый батч бил бы БД лишним COUNT(*)."""
-    src = open(os.path.join(ROOT, "services", "op_worker.py"), encoding="utf-8").read()
+    src = worker_source()
     i = src.index("async def _exec_mass_invite")
     seg = src[i:src.index("\nasync def _exec_", i + 1)]
     assert "_rebalance_claim(" in seg

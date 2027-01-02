@@ -17,9 +17,21 @@ const conflictVersion = '2026-12-04T00:00:20+00:00';
 const contact = { updated_at: initialVersion, id: clientId, first_name: 'Проверочный клиент', last_name: 'Тестов',
   username: 'crm_fixture', phones: ['+380001234567'], tags: ['первичный'], notes: 'Черновик' };
 const writes = [];
+let dealActivity = [
+  {activity_label:'Новое касание',created_at:'2026-12-04T12:00:00Z'},
+  {activity_label:'Касание без даты',created_at:null},
+  {activity_label:'Касание с неверной датой',created_at:'2026-02-30T12:00:00Z'},
+  {activity_label:'Касание с нулём',created_at:0},
+  {activity_label:'Касание с boolean',created_at:true},
+  {activity_label:'Только день',created_at:'2026-12-01'},
+  {activity_label:'Без часового пояса',created_at:'2026-12-02T00:00:00'},
+  {activity_label:'Неверный час',created_at:'2026-12-02T24:00:00Z'},
+];
+let dealHistory = [{to_stage:'lead',changed_at:'2026-12-02T00:00:00Z'}];
 let failSave = true, cardView = null;
 const listRequests = [];
 let ticketPause, ticketRequests = 0;
+const authAttempts = [];
 let pauseSettings, settingsReads = 0, denyEffect = false;
 const effectText = "Синтетический результат сравнения CRM";
 const settingsWrites = [];
@@ -31,7 +43,13 @@ const server = http.createServer(async (req, res) => {
     let body = { items: [], rows: [], stats: {}, ok: true };
     let status = 200;
     if (url.pathname === '/api/miniapp/auth') {
-      body = {token:'fixture-bearer'};
+      let raw = '';
+      for await (const part of req) raw += part;
+      const proof = JSON.parse(raw).initData;
+      const accepted = proof === 'stub';
+      authAttempts.push({proof, accepted});
+      if (accepted) body = {token:'fixture-bearer'};
+      else { status = 401; body = {error:'Синтетическая подпись недействительна'}; }
     } else if (url.pathname === '/api/miniapp/crm/contacts') {
       const q = url.searchParams.get('q');
       const facets = url.searchParams.get('facets');
@@ -64,10 +82,22 @@ const server = http.createServer(async (req, res) => {
     } else if (url.pathname === '/api/miniapp/uch/crm/pipeline') {
       body = {stages: [{stage:'lead', count:1}, {stage:'won', count:1}]};
     } else if (url.pathname === '/api/miniapp/url_ticket') {
-      ticketRequests++;
-      const pause = ticketPause;
-      if (pause) { pause.started(); await pause.done; }
+      let raw = '';
+      for await (const part of req) raw += part;
+      const purpose = JSON.parse(raw).path;
+      // A background stream ticket is not an export request and must not
+      // satisfy a test's intentionally held export request.
+      if (purpose === '/api/miniapp/uch/export/csv') {
+        ticketRequests++;
+        const pause = ticketPause;
+        if (pause) { pause.started(); await pause.done; }
+      }
       body = {ticket:'fixture-ticket'};
+    } else if (url.pathname === '/api/miniapp/events') {
+      // Keep the unrelated signed SSE connection realistic and open.
+      res.writeHead(200, {'Content-Type':'text/event-stream','Cache-Control':'no-store'});
+      res.write(': synthetic stream\n\n');
+      return;
     } else if (url.pathname === crmPath && req.method === 'GET') {
       cardView = url.searchParams.get('view');
       body = { contact };
@@ -89,7 +119,7 @@ const server = http.createServer(async (req, res) => {
         body = {ok:true, updated_at:contact.updated_at};
       }
     } else if (url.pathname === crmPath+'/crm') {
-      body = { crm: {stage:'lead'}, activity: [] };
+      body = { crm: {stage:'lead'}, activity: dealActivity, history: dealHistory };
     }
     res.writeHead(status, { 'Content-Type': 'application/json' });
     return res.end(JSON.stringify(body));
@@ -139,6 +169,8 @@ try {
   await page.goto(`http://127.0.0.1:${server.address().port}/miniapp/`);
   await page.addStyleTag({content:'*,*::before,*::after{animation:none!important;transition:none!important}'});
   await page.locator('#t-more').click();
+  // «Разделы» открываются пятью сценариями; плитка каталога — за «Все разделы».
+  if (await page.locator('#s-more.focus').count()) await page.locator('#moreAllToggle').click();
   const sales = page.locator('#s-more #moreCatBar').getByText('Продажи', {exact:true});
   if (await sales.count()) await sales.click();
   await page.locator('#s-more .mgmt-tile[onclick="openCrmHub()"]').click();
@@ -209,6 +241,39 @@ try {
   await deal.getByLabel('Сумма сделки', {exact:true}).waitFor({state:'visible'});
   await deal.getByLabel('Дата и время напоминания').waitFor({state:'visible'});
   assert.equal(await deal.getByRole('button', {name:'Лид', exact:true}).getAttribute('aria-pressed'), 'true');
+  // Mixed, malformed and missing dates are not epoch timestamps; retain supplied rows.
+  assert.match(await deal.locator('.crm-path').textContent(), /Недостаточно дат/);
+  assert.equal(await deal.locator('.crm-pause').count(),0);
+  assert.equal(await deal.getByText('Дата неизвестна',{exact:true}).count(),7);
+  assert.equal(await deal.getByText('Касание без даты',{exact:true}).count(),1);
+  const refreshDeal = async (activity, history=[]) => {
+    dealActivity=activity; dealHistory=history;
+    await page.evaluate(()=>crmAct('deal',crmClient));
+  };
+  const dated=(label,created_at)=>({activity_label:label,created_at});
+  const beforeRewindWrites=writes.length;
+  await refreshDeal([dated('Новое','2026-12-04T12:00:00Z'),dated('Старое','2026-12-02T00:00:00Z')]);
+  assert.match(await deal.locator('.crm-path').textContent(),/По показанным событиям/);
+  assert.doesNotMatch(await deal.locator('.crm-path').textContent(),/Самый длинный/);
+  assert.equal(await deal.locator('.crm-pause').count(),0);
+  await refreshDeal([dated('Новое','2026-12-05 00:00:00+00:00'),dated('Старое','2026-12-02T00:00:00+00:00')]);
+  assert.match(await deal.locator('.crm-path').textContent(),/Самый длинный интервал: 3 дн/);
+  assert.equal(await deal.locator('.crm-pause-top').count(),1);
+  await refreshDeal([dated('Совпадение 1','2026-12-05T00:00:00Z'),dated('Совпадение 2','2026-12-05T00:00:00Z')]);
+  assert.match(await deal.locator('.crm-path').textContent(),/0 дн/);
+  assert.equal(await deal.locator('.crm-pause').count(),0);
+  const ten=Array.from({length:10},(_,i)=>dated('Событие '+i,new Date(Date.UTC(2026,11,20-i)).toISOString()));
+  await refreshDeal([...ten,dated('Скрытое старое событие','2010-01-01T00:00:00Z')]);
+  assert.match(await deal.locator('.crm-path').textContent(),/9 дн/);
+  assert.equal(await deal.getByText('Скрытое старое событие',{exact:true}).count(),0);
+  assert.equal(await deal.locator('.crm-pause').count(),0);
+  await refreshDeal([dated('Без даты',null),dated('Плохая дата','invalid')]);
+  assert.match(await deal.locator('.crm-path').textContent(),/Недостаточно дат/);
+  assert.equal(await deal.locator('.crm-pause').count(),0);
+  await refreshDeal([]);
+  assert.equal(await deal.getByText('Касаний пока нет.',{exact:true}).count(),1);
+  assert.equal(writes.length,beforeRewindWrites);
+
   assert.equal(await page.locator('#cdActions').isVisible(), false);
   await page.evaluate(() => back());
   await list.getByRole('button', {name:/Обновлённый клиент/}).waitFor({state:'visible'});
@@ -262,6 +327,15 @@ try {
       ticketPause = null;
     }
   }
+  // SSE retry may renew in the background. Exercise the same real auth path
+  // explicitly: this proof must remain unaccepted before testing the action.
+  assert.equal(await page.evaluate(async () => {
+    await _reAuthInFlight;
+    await _reAuth();
+    return _deviceProof === _editorProof();
+  }), false, 'fixture accepted an intentionally unaccepted proof');
+  assert.ok(authAttempts.some(a => a.proof === 'other-test-proof' && !a.accepted),
+    'the replacement proof was not exercised against the fixture auth endpoint');
   const beforeMismatch = ticketRequests;
   await page.evaluate(() => {
     window.fixtureExportUrl = null;
@@ -372,8 +446,10 @@ try {
   assert.equal(settingsWrites.length, 1, 'effect read triggered a settings write');
   await page.locator('#crmTools').getByRole('button', {name:'Ещё: выгрузка и настройки CRM'}).click();
   await page.getByRole('button', {name:/Загрузить старые переписки$/}).click();
+  // Загрузка теперь в окне модуля crm_tools.js: инструкция и выбор файла, закрывается ✕.
   await page.getByText(/Telegram Desktop.+Личные чаты.+result\.json/).waitFor({state:'visible'});
-  await page.getByRole('button', {name:'Понятно'}).click();
+  assert.equal(await page.locator('input[type=file]._ctzf').count(), 1, 'import sheet has no file picker');
+  await page.locator('[aria-labelledby="_ctt"] .modal-x').click();
   await page.evaluate(() => window.fixtureSettingsDone);
   assert.equal(settingsWrites.length, 1, 'opening import instructions wrote a CRM setting');
   await page.evaluate(() => {

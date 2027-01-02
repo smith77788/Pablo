@@ -12,11 +12,13 @@ import ast
 import pathlib
 
 from services import account_manager as AM
+
 from tests.miniapp_source import api_source
+from tests.worker_source import worker_source
 
 _ROOT = pathlib.Path(__file__).resolve().parent.parent
 _API = api_source()
-_OPW = (_ROOT / "services" / "op_worker.py").read_text(encoding="utf-8")
+_OPW = worker_source()
 
 
 def _func_src(src: str, name: str) -> str:

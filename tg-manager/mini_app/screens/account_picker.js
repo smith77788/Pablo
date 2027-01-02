@@ -114,3 +114,71 @@ async function pickAccounts(opts) {
     _apLoad();
   });
 }
+
+// Сторис, метки и предупреждения — ES-модуль account_extras.js (S3).
+async function accExtras(fn, id) {
+  try { (await import('/miniapp/account_extras.js'))[fn](id); }
+  catch(e) { toast('⚠️ '+errRu(e, 'Раздел не загрузился')); }
+}
+
+// ── Тот же выбор целей у списков аккаунтов (ТЗ 27.05, единый выбор целей) ──
+// Над списком с галочками — «Отмеченные ниже» или «Все живые аккаунты
+// экосистемы». Экосистема уходит на сервер как account_select и разворачивается
+// в account_ids тем же решателем, что считает число здесь (services/target_sets.py).
+// Состояние живёт на самом списке (data-атрибуты): в модуле только функции.
+async function accPickerScoped(anchorId, reload) {
+  accPickerSearchBox(anchorId, reload);
+  const a = document.getElementById(anchorId), id = anchorId + '__eco';
+  if (!a?.parentNode || document.getElementById(id)) return;
+  let ecos;
+  try { ecos = (await api('/api/miniapp/ecosystems?limit=100')).ecosystems || []; } catch (_) { return; }
+  if (!ecos.length || document.getElementById(id)) return;
+  const w = document.createElement('div');
+  w.style.marginBottom = '6px';
+  w.innerHTML = `<select id="${esc(id)}" class="inp" aria-label="Какие аккаунты" style="width:100%"><option value="">Отмеченные ниже</option>`
+    + ecos.map(e => `<option value="${esc(String(e.id))}">Все живые аккаунты экосистемы «${esc(e.name || '#' + e.id)}»</option>`).join('')
+    + `</select><div class="field-note"></div>`;
+  a.parentNode.insertBefore(w, document.getElementById(anchorId + '__q') || a);
+  w.firstChild.onchange = () => accPickerEcoCount(a, w);
+}
+
+async function accPickerEcoCount(a, w) {
+  const eco = +w.firstChild.value || 0, note = w.lastChild, q = document.getElementById(a.id + '__q');
+  a.dataset.scopeEco = eco || '';
+  a.dataset.scopeCount = '';
+  a.style.opacity = eco ? '.45' : '';
+  a.style.pointerEvents = eco ? 'none' : '';
+  if (q) q.style.display = eco ? 'none' : '';
+  note.textContent = eco ? 'Считаю аккаунты экосистемы…' : '';
+  if (!eco) return;
+  let t;
+  try {
+    const r = await api('/api/miniapp/targets/resolve', {method: 'POST', body: JSON.stringify({select: accPickerSelect(eco)})});
+    if (String(eco) !== a.dataset.scopeEco) return;
+    const n = +r.count || 0;
+    a.dataset.scopeCount = n;
+    t = n ? 'Возьмём ' + num(n) + ' ' + plural(n, 'живой аккаунт', 'живых аккаунта', 'живых аккаунтов')
+      + ' экосистемы. Галочки ниже не учитываются.' : '⚠️ В этой экосистеме нет живых аккаунтов.';
+  } catch (e) { t = '⚠️ ' + errRu(e, 'Не удалось посчитать аккаунты'); }
+  if (String(eco) === a.dataset.scopeEco) note.textContent = t;
+}
+
+function accPickerSelect(eco) {
+  return {kind: 'account', slice: {filter: 'active'}, ecosystem: +eco};
+}
+
+// Выбор над списком для запуска: {eco: 0} — отмеченные галочками;
+// {eco, n} — вся экосистема, n посчитал сервер; {eco, err} — запускать нельзя.
+function accPickerEco(anchorId) {
+  const d = document.getElementById(anchorId)?.dataset || {}, eco = +d.scopeEco || 0;
+  if (!eco) return {eco: 0};
+  if (!d.scopeCount) return {eco, err: 'Число аккаунтов экосистемы ещё считается, подождите секунду'};
+  return +d.scopeCount ? {eco, n: +d.scopeCount} : {eco, err: 'В выбранной экосистеме нет живых аккаунтов'};
+}
+
+// Что положить в запрос запуска: выбор экосистемы или отмеченные id.
+// Вместе их сервер не принимает (services/mini_app_targets.py).
+function accPickerPayload(anchorId, ids) {
+  const eco = accPickerEco(anchorId).eco;
+  return eco ? {account_select: accPickerSelect(eco)} : {account_ids: ids};
+}

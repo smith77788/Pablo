@@ -42,8 +42,9 @@ PLANS = {
 def setup_routes(app, pool) -> None:
     from aiohttp import web
 
+    from services import owner_reason as _owner_reason
     from services.mini_app_api import (
-        _INTERNAL_ERROR, _err, _get_uid, _json_resp, _list_limit, _list_offset,
+        _err, _get_uid, _json_resp, _list_limit, _list_offset,
         _page_meta, _safe_count, _safe_fetch, _safe_fetchrow,
         bad_body_response, log,
     )
@@ -218,9 +219,40 @@ def setup_routes(app, pool) -> None:
                 "status": status,
                 "status_label": _ae.STATUS_LABELS.get(status, "⚪ Неизвестно"),
             })
-        except Exception:
+        except Exception as exc:
             log.exception("ract_status uid=%s sid=%s", uid, sid)
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(
+                exc, fallback="Не удалось прочитать активность ресурса.")
+
+    async def ract_delete(request: web.Request) -> web.Response:
+        """Удалить сессию оживления вместе с журналом (как «🗑» в боте).
+
+        Только отменённую или завершённую: работающую или на паузе сначала
+        отменяют — иначе удаление обрывало бы ход на середине без следа.
+        """
+        uid = _get_uid(request)
+        if not uid:
+            return _err("Unauthorized", 401)
+        sid = validate_integer(request.match_info.get("session_id"))
+        if not sid:
+            return _err("Сессия не найдена", 404)
+        try:
+            row = await pool.fetchrow(
+                """WITH gone AS (
+                       DELETE FROM resource_activity_sessions
+                        WHERE id=$1 AND owner_id=$2 AND status IN ('cancelled', 'completed')
+                    RETURNING id)
+                   SELECT (SELECT id FROM gone) AS id,
+                          (SELECT status FROM resource_activity_sessions
+                            WHERE id=$1 AND owner_id=$2) AS status""", int(sid), uid)
+        except Exception:
+            log.exception("ract_delete uid=%s sid=%s", uid, sid)
+            return _err("Не удалось удалить сессию", 500)
+        if row and row["id"] is not None:
+            return _json_resp({"ok": True, "deleted": int(row["id"])})
+        if row and row["status"]:
+            return _err("Сначала отмените сессию — удалить можно отменённую или завершённую", 409)
+        return _err("Сессия не найдена", 404)
 
     async def ract_log(request: web.Request) -> web.Response:
         """Журнал действий сессии: что именно делали аккаунты и где.
@@ -268,3 +300,4 @@ def setup_routes(app, pool) -> None:
     app.router.add_post("/api/miniapp/resource_activity", ract_create)
     app.router.add_post("/api/miniapp/resource_activity/{session_id}/status", ract_status)
     app.router.add_get("/api/miniapp/resource_activity/{session_id}/log", ract_log)
+    app.router.add_delete("/api/miniapp/resource_activity/{session_id}", ract_delete)

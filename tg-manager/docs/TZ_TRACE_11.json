@@ -1,0 +1,547 @@
+{
+ "spec": ".botmother/11_OPERATIONAL_INTELLIGENCE.md",
+ "about": "Трасса исходного ТЗ (27.05.2026), раздел 11 «Operational Intelligence»: каждое требование, его состояние в проде и где оно в коде. Сделанным считается только то, что видно человеку в мини-аппе или боте; расчёт без показа — «частично».",
+ "checked_on": "2027-01-01",
+ "untraced_sections": {},
+ "floor": {
+  "done": 22,
+  "partial": 17
+ },
+ "items": [
+  {
+   "section": "Live Operational Center",
+   "requirement": "active waves",
+   "status": "done",
+   "ru": "Идущие операции",
+   "anchors": [
+    {
+     "file": "services/mini_app_dashboard.py",
+     "has": "\"ops_now\": {\"running\": int(opn.get(\"running\") or 0),"
+    }
+   ],
+   "note": "Командный центр показывает, сколько операций идёт и ждёт."
+  },
+  {
+   "section": "Live Operational Center",
+   "requirement": "recent completions",
+   "status": "done",
+   "ru": "Недавние завершения",
+   "anchors": [
+    {
+     "file": "services/mini_app_dashboard.py",
+     "has": "\"activity\": pool.fetch("
+    }
+   ],
+   "note": "Главный экран показывает недавние операции с итогом и долей выполненного."
+  },
+  {
+   "section": "Live Operational Center",
+   "requirement": "failed items",
+   "status": "done",
+   "ru": "Что упало",
+   "anchors": [
+    {
+     "file": "services/mini_app_dashboard.py",
+     "has": "f\"Операций упало за неделю: {n}\","
+    }
+   ],
+   "note": "«Требует внимания» называет упавшие операции и даёт «Повторить последнюю»."
+  },
+  {
+   "section": "Live Operational Center",
+   "requirement": "visibility changes",
+   "status": "partial",
+   "ru": "Изменения видимости",
+   "note": "Рост и падение позиций в поиске Telegram приходят оповещением; в общем центре их нет.",
+   "anchors": [
+    {
+     "file": "services/ranking_checker.py",
+     "has": "\"SELECT drop_threshold, rise_threshold, alerts_enabled, \""
+    }
+   ]
+  },
+  {
+   "section": "Live Operational Center",
+   "requirement": "ecosystem health",
+   "status": "partial",
+   "ru": "Здоровье экосистем",
+   "anchors": [
+    {
+     "file": "services/mini_app_networks.py",
+     "has": "e.health_score"
+    }
+   ],
+   "note": "Здоровье есть в строке экосистемы; в общем центре его нет."
+  },
+  {
+   "section": "Live Operational Center",
+   "requirement": "infrastructure alerts",
+   "status": "done",
+   "ru": "Тревоги инфраструктуры",
+   "anchors": [
+    {
+     "file": "services/mini_app_dashboard.py",
+     "has": "f\"Мёртвых прокси: {dead}\","
+    }
+   ],
+   "note": "Мёртвые прокси, аккаунты без прокси, карантин, молчащие боты — в «Требует внимания»."
+  },
+  {
+   "section": "Live Operational Center",
+   "requirement": "recommended fixes",
+   "status": "done",
+   "ru": "Рекомендуемые исправления",
+   "anchors": [
+    {
+     "file": "services/mini_app_dashboard.py",
+     "has": "\"🚚 Переселить аккаунты\" if stranded"
+    }
+   ],
+   "note": "У тревог есть кнопка исправления."
+  },
+  {
+   "section": "Live Operational Center",
+   "requirement": "assets needing attention",
+   "status": "done",
+   "ru": "Что требует внимания",
+   "anchors": [
+    {
+     "file": "services/mini_app_dashboard.py",
+     "has": "async def attention_items(pool, uid: int) -> dict:"
+    }
+   ]
+  },
+  {
+   "section": "Live Operational Center",
+   "requirement": "quick actions",
+   "status": "done",
+   "ru": "Быстрые действия",
+   "anchors": [
+    {
+     "file": "services/op_quick_actions.py",
+     "has": "Быстрые действия по ИТОГУ операции"
+    }
+   ],
+   "note": "Итог операции даёт кнопки действий вместо советов словами."
+  },
+  {
+   "section": "Infrastructure pressure & health",
+   "requirement": "account pressure",
+   "status": "done",
+   "ru": "Давление на аккаунты",
+   "anchors": [
+    {
+     "file": "services/mini_app_infra.py",
+     "has": "\"/api/miniapp/infra/pressure\", infra_pressure_score"
+    }
+   ]
+  },
+  {
+   "section": "Infrastructure pressure & health",
+   "requirement": "ecosystem load",
+   "status": "partial",
+   "ru": "Нагрузка экосистемы",
+   "anchors": [
+    {
+     "file": "services/ecosystem_brain.py",
+     "has": "p.account_load = round(cooldown_component / 40, 3)"
+    }
+   ],
+   "note": "Считается в мозге экосистемы, в мини-аппе отдельной строкой не показана."
+  },
+  {
+   "section": "Infrastructure pressure & health",
+   "requirement": "operation density",
+   "status": "partial",
+   "ru": "Плотность операций",
+   "anchors": [
+    {
+     "file": "services/ecosystem_brain.py",
+     "has": "p.operation_density = round(ops_24h / max(acc_total, 1), 2)"
+    }
+   ],
+   "note": "Считается, но человеку не называется."
+  },
+  {
+   "section": "Infrastructure pressure & health",
+   "requirement": "queue pressure",
+   "status": "done",
+   "ru": "Давление очереди",
+   "anchors": [
+    {
+     "file": "services/mini_app_dashboard.py",
+     "has": "f\"Операции не запускаются: {_n_att}\","
+    }
+   ],
+   "note": "Застрявшая очередь видна в «Требует внимания» с кнопкой паузы."
+  },
+  {
+   "section": "Infrastructure pressure & health",
+   "requirement": "repeated patterns",
+   "status": "partial",
+   "ru": "Повторяющиеся сбои",
+   "anchors": [
+    {
+     "file": "services/infra_memory.py",
+     "has": "Паттерны ошибок по аккаунтам/прокси/типам операций"
+    }
+   ],
+   "note": "Паттерны копятся во внутренней памяти; человеку не показаны."
+  },
+  {
+   "section": "Infrastructure pressure & health",
+   "requirement": "unstable assets",
+   "status": "done",
+   "ru": "Нестабильные ресурсы",
+   "anchors": [
+    {
+     "file": "services/mini_app_dashboard.py",
+     "has": "f\"В карантине: {q} · под риском: {risk}\","
+    }
+   ]
+  },
+  {
+   "section": "Infrastructure pressure & health",
+   "requirement": "timing pressure",
+   "status": "partial",
+   "ru": "Давление по времени",
+   "anchors": [
+    {
+     "file": "services/op_worker.py",
+     "has": "\"flood\": \"Telegram попросил паузу\","
+    }
+   ],
+   "note": "Паузу по просьбе Telegram видно в операции; общей картины по времени нет."
+  },
+  {
+   "section": "Infrastructure pressure & health",
+   "requirement": "infrastructure fragmentation",
+   "status": "missing",
+   "ru": "Раздробленность инфраструктуры",
+   "note": "Не ищется."
+  },
+  {
+   "section": "Infrastructure pressure & health",
+   "requirement": "rebalance",
+   "status": "done",
+   "ru": "Перераспределить",
+   "anchors": [
+    {
+     "file": "services/mini_app_dashboard.py",
+     "has": "\"🔀 Раздать прокси\""
+    }
+   ],
+   "note": "Прокси раздаются по аккаунтам одной кнопкой."
+  },
+  {
+   "section": "Infrastructure pressure & health",
+   "requirement": "slow down",
+   "status": "partial",
+   "ru": "Замедлиться",
+   "anchors": [
+    {
+     "file": "services/ecosystem_brain.py",
+     "has": "\"Снизьте интенсивность операций или добавьте аккаунты\""
+    }
+   ],
+   "note": "Совет есть в рекомендациях экосистемы, в подтверждении запуска нет."
+  },
+  {
+   "section": "Infrastructure pressure & health",
+   "requirement": "retry later",
+   "status": "done",
+   "ru": "Повторить позже",
+   "anchors": [
+    {
+     "file": "services/operation_report_pdf.py",
+     "has": "\"повторите позже: Telegram просил подождать\""
+    }
+   ],
+   "note": "Отчёт советует повторить позже, если Telegram просил ждать."
+  },
+  {
+   "section": "Infrastructure pressure & health",
+   "requirement": "exclude unstable assets",
+   "status": "partial",
+   "ru": "Исключить нестабильные",
+   "anchors": [
+    {
+     "file": "services/op_preview.py",
+     "has": "Не готовы сейчас: {n} из {len(acc_ids)} аккаунтов"
+    }
+   ],
+   "note": "Предпросмотр называет неготовые аккаунты; совет убрать их — в PR #1503.",
+   "open_pr": [
+    1503
+   ]
+  },
+  {
+   "section": "Infrastructure pressure & health",
+   "requirement": "fix permissions",
+   "status": "done",
+   "ru": "Починить права",
+   "anchors": [
+    {
+     "file": "services/operation_report_pdf.py",
+     "has": "\"выдайте аккаунтам права или уберите эти цели — без прав повтор не поможет\""
+    }
+   ]
+  },
+  {
+   "section": "Infrastructure pressure & health",
+   "requirement": "synchronize templates",
+   "status": "partial",
+   "ru": "Синхронизировать шаблоны",
+   "anchors": [
+    {
+     "file": "mini_app/screens/app_presence.js",
+     "has": "/dna/apply"
+    }
+   ],
+   "note": "ДНК можно применить к экосистеме и увидеть отличия; совет синхронизировать сам не приходит."
+  },
+  {
+   "section": "Infrastructure pressure & health",
+   "requirement": "archive broken assets",
+   "status": "partial",
+   "ru": "Убрать сломанное",
+   "anchors": [
+    {
+     "file": "services/mini_app_dashboard.py",
+     "has": "\"🧹 Убрать мёртвые\""
+    }
+   ],
+   "note": "Только мёртвые прокси; каналы и боты — нет."
+  },
+  {
+   "section": "Infrastructure pressure & health",
+   "requirement": "split large wave",
+   "status": "missing",
+   "ru": "Разбить большую волну",
+   "note": "Совет запустить сначала на части целей — в PR #1503.",
+   "open_pr": [
+    1503
+   ]
+  },
+  {
+   "section": "Infrastructure pressure & health",
+   "requirement": "use another account pool",
+   "status": "missing",
+   "ru": "Взять другой пул аккаунтов",
+   "note": "Совета нет."
+  },
+  {
+   "section": "Operation forecasting",
+   "requirement": "duration",
+   "status": "done",
+   "ru": "Длительность",
+   "anchors": [
+    {
+     "file": "services/op_preview.py",
+     "has": "lines = [f\"Займёт: около {when} ({basis})\"]"
+    }
+   ]
+  },
+  {
+   "section": "Operation forecasting",
+   "requirement": "affected assets",
+   "status": "done",
+   "ru": "Затронутые ресурсы",
+   "anchors": [
+    {
+     "file": "services/op_preview.py",
+     "has": "lines.append(f\"Целей: {int(total_items)}\")"
+    }
+   ]
+  },
+  {
+   "section": "Operation forecasting",
+   "requirement": "risk/safety",
+   "status": "partial",
+   "ru": "Риск и безопасность",
+   "anchors": [
+    {
+     "file": "services/op_preview.py",
+     "has": "Этот тип операций сейчас на паузе ради безопасности флота"
+    }
+   ],
+   "note": "Предпросмотр говорит только о блокировке предохранителем, уровня риска нет."
+  },
+  {
+   "section": "Operation forecasting",
+   "requirement": "skipped items",
+   "status": "done",
+   "ru": "Пропущенное",
+   "anchors": [
+    {
+     "file": "services/op_preview.py",
+     "has": "f\"Не готовы сейчас: {n} из {len(acc_ids)} аккаунтов ({_reasons_ru(counts)})\")"
+    }
+   ]
+  },
+  {
+   "section": "Operation forecasting",
+   "requirement": "missing permissions",
+   "status": "done",
+   "ru": "Нет прав",
+   "anchors": [
+    {
+     "file": "services/op_preview.py",
+     "has": "f\"Не готовы сейчас: {n} из {len(ch_ids)} каналов ({_reasons_ru(counts)})\")"
+    }
+   ]
+  },
+  {
+   "section": "Operation forecasting",
+   "requirement": "likely conflicts",
+   "status": "done",
+   "ru": "Вероятные конфликты",
+   "anchors": [
+    {
+     "file": "services/op_preview.py",
+     "has": "conflicts = await _conflicts(pool, owner_id, params or {})"
+    }
+   ]
+  },
+  {
+   "section": "Operation forecasting",
+   "requirement": "pressure level",
+   "status": "missing",
+   "ru": "Уровень давления",
+   "note": "Предпросмотр не называет давление на флот."
+  },
+  {
+   "section": "Infrastructure awareness",
+   "requirement": "which accounts manage which channels",
+   "status": "partial",
+   "ru": "Какой аккаунт ведёт какой канал",
+   "anchors": [
+    {
+     "file": "services/mini_app_channels.py",
+     "has": "mc.acc_id"
+    }
+   ],
+   "note": "Связь хранится и используется; на экране канала не везде названа."
+  },
+  {
+   "section": "Infrastructure awareness",
+   "requirement": "which channels belong to which ecosystem",
+   "status": "done",
+   "ru": "Каналы экосистемы",
+   "anchors": [
+    {
+     "file": "services/ecosystem_brain.py",
+     "has": "WHERE ecosystem_id=$1 AND object_type IN ('channel', 'group', 'bot')"
+    }
+   ]
+  },
+  {
+   "section": "Infrastructure awareness",
+   "requirement": "which groups belong to which ecosystem",
+   "status": "done",
+   "ru": "Группы экосистемы",
+   "anchors": [
+    {
+     "file": "services/ecosystem_brain.py",
+     "has": "WHERE ecosystem_id=$1 AND object_type IN ('channel', 'group', 'bot')"
+    }
+   ]
+  },
+  {
+   "section": "Infrastructure awareness",
+   "requirement": "which bots belong to which ecosystem",
+   "status": "done",
+   "ru": "Боты экосистемы",
+   "anchors": [
+    {
+     "file": "services/ecosystem_brain.py",
+     "has": "\"bot\": (\"managed_bots\", \"bot_id\", \"added_by\"),"
+    }
+   ]
+  },
+  {
+   "section": "Infrastructure awareness",
+   "requirement": "which templates are applied",
+   "status": "partial",
+   "ru": "Какие шаблоны применены",
+   "anchors": [
+    {
+     "file": "services/ecosystem_brain.py",
+     "has": "async def apply_dna_to_ecosystem("
+    }
+   ],
+   "note": "ДНК применяется к экосистеме; списка «где какой шаблон» нет."
+  },
+  {
+   "section": "Infrastructure awareness",
+   "requirement": "which assets share accounts",
+   "status": "partial",
+   "ru": "Общие аккаунты у ресурсов",
+   "anchors": [
+    {
+     "file": "services/mini_app_networks.py",
+     "has": "\"/api/miniapp/ecosystem/{eco_id}/overlaps\", ecosystem_overlaps"
+    }
+   ],
+   "note": "Пересечения экосистем считаются; для операций — в предпросмотре (#1493)."
+  },
+  {
+   "section": "Infrastructure awareness",
+   "requirement": "where duplicates exist",
+   "status": "partial",
+   "ru": "Где дубли",
+   "anchors": [
+    {
+     "file": "mini_app/screens/app_contacts.js",
+     "has": "«🔍 Дубликаты»"
+    }
+   ],
+   "note": "Дубли ищутся только в контактах."
+  },
+  {
+   "section": "Infrastructure awareness",
+   "requirement": "where conflicts exist",
+   "status": "partial",
+   "ru": "Где конфликты",
+   "anchors": [
+    {
+     "file": "services/ecosystem_brain.py",
+     "has": "async def object_belongs_to_someone_else("
+    }
+   ],
+   "note": "Ресурс в чужой экосистеме ловится; другие конфликты нет."
+  },
+  {
+   "section": "Infrastructure awareness",
+   "requirement": "where fragmentation exists",
+   "status": "missing",
+   "ru": "Где раздробленность"
+  },
+  {
+   "section": "Infrastructure awareness",
+   "requirement": "where permissions are missing",
+   "status": "partial",
+   "ru": "Где нет прав",
+   "anchors": [
+    {
+     "file": "services/op_preview.py",
+     "has": "label = \"нет аккаунта-админа\""
+    }
+   ],
+   "note": "Видно до запуска у выбранных каналов; общей сводки нет."
+  },
+  {
+   "section": "Infrastructure awareness",
+   "requirement": "where setup differs from target structure",
+   "status": "done",
+   "ru": "Где устройство отличается от задуманного",
+   "anchors": [
+    {
+     "file": "mini_app/screens/app_presence.js",
+     "has": "/api/miniapp/ecosystem/${Number(CUR_ECO_ID)}/drift"
+    }
+   ],
+   "note": "Отличия экосистемы от её ДНК и гео-сети от проекта видны на экране."
+  }
+ ]
+}

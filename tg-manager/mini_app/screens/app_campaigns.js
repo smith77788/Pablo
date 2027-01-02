@@ -57,7 +57,7 @@ function ucKindToggle() {
   show('ucAccWrap', on('ucKChats') && !chatPick);
   show('ucChatPickWrap', on('ucKChats') && chatPick);
   if (on('ucKChats') && !chatPick) {
-    accPickerSearchBox('ucAccounts', _ucLoadAccs);
+    accPickerScoped('ucAccounts', _ucLoadAccs);
     _ucLoadAccs('');
   }
   if (on('ucKChats') && chatPick) _ucLoadChats();
@@ -74,7 +74,7 @@ function ucChatSearch() {
 async function _ucLoadChats() {
   const box = document.getElementById('ucChats');
   if (!box || box.dataset.loaded === '1') return;
-  box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  box.innerHTML = _spinnerHtml;
   const q = (document.getElementById('ucChatQ').value || '').trim();
   try {
     const d = await api(`/api/miniapp/campaign/chats?q=${encodeURIComponent(q)}`);
@@ -120,7 +120,7 @@ function _ucPickedChats() {
 async function _ucLoadChannels() {
   const box = document.getElementById('ucChannels');
   if (!box || box.dataset.loaded === '1') return;
-  box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  box.innerHTML = _spinnerHtml;
   try {
     const d = await api('/api/miniapp/channels');
     const chs = d.channels || [];
@@ -146,9 +146,9 @@ async function _ucLoadChannels() {
 async function _ucLoadBots() {
   const box = document.getElementById('ucBots');
   if (!box || box.dataset.loaded === '1') return;
-  box.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  box.innerHTML = _spinnerHtml;
   try {
-    const d = await api('/api/miniapp/bots?limit=500');
+    const d = await api('/api/miniapp/bots?limit=' + BOT_PICK_LIMIT);
     const bots = (d.bots || []).filter(b => b.is_active);
     box.innerHTML = bots.length
       ? bots.map(b => `<label class="chk-row" style="display:flex;align-items:center;gap:8px;padding:6px 0;font-size:var(--fs-base)">
@@ -216,7 +216,8 @@ function _ucSpec() {
       const picked = _ucPickedChats();
       targets.chats = {enabled: true, acc_ids: Object.keys(picked).map(Number), chat_ids: picked};
     } else {
-      targets.chats = {enabled: true, acc_ids: [...UC_ACC_SEL]};
+      const eco = accPickerEco('ucAccounts').eco;
+      targets.chats = eco ? {enabled: true, account_select: accPickerSelect(eco)} : {enabled: true, acc_ids: [...UC_ACC_SEL]};
     }
   }
   if (on('ucKBots')) {
@@ -245,6 +246,8 @@ function _ucSummary(spec) {
   }
   if (t.chats) out.push(t.chats.chat_ids
     ? `чаты: ${UC_CHAT_SEL.size} выбрано (с ${t.chats.acc_ids.length} акк.)`
+    : t.chats.account_select
+    ? `чаты всех живых аккаунтов экосистемы: ${accPickerEco('ucAccounts').n ?? '…'} (по операции на аккаунт)`
     : `чаты аккаунтов: ${t.chats.acc_ids.length} (по операции на аккаунт)`);
   if (t.bots) out.push(t.bots.selected_bot_ids
     ? `подписчики выбранных ботов: ${t.bots.selected_bot_ids.length}`
@@ -263,7 +266,10 @@ async function launchUniCampaign() {
   const kinds = Object.keys(spec.targets);
   if (!kinds.length) return fail('Отметьте хотя бы один ресурс: каналы, чаты, боты или ЛС');
   if (spec.targets.chats && spec.targets.chats.chat_ids && !spec.targets.chats.acc_ids.length) return fail('Отметьте группы или выберите «Во все группы выбранных аккаунтов»');
-  if (spec.targets.chats && !spec.targets.chats.acc_ids.length) return fail('Для рассылки по чатам выберите хотя бы один аккаунт');
+  if (spec.targets.chats && spec.targets.chats.account_select) {
+    const E = accPickerEco('ucAccounts');
+    if (E.err) return fail(E.err);
+  } else if (spec.targets.chats && !spec.targets.chats.acc_ids.length) return fail('Для рассылки по чатам выберите хотя бы один аккаунт');
   if (spec.targets.channels && spec.targets.channels.channel_ids && !spec.targets.channels.channel_ids.length) return fail('Отметьте каналы или выберите «Во все мои каналы»');
   if (spec.targets.bots && spec.targets.bots.selected_bot_ids && !spec.targets.bots.selected_bot_ids.length) return fail('Отметьте ботов или выберите «Все подписчики каждого бота»');
 
@@ -301,7 +307,7 @@ async function computeCampaignPlan() {
   const method = document.getElementById('cpMethod').value || 'direct';
   const el = document.getElementById('cpResult');
   if (goal < 1) { el.innerHTML = '<div style="color:var(--red);font-size:var(--fs-md)">Укажите цель (+N участников)</div>'; return; }
-  el.innerHTML = '<div class="spin-wrap"><div class="spin"></div></div>';
+  el.innerHTML = _spinnerHtml;
   try {
     const p = await api('/api/miniapp/campaign/plan', {method:'POST', body:JSON.stringify({goal_count:goal, deadline_days:deadline, method})});
     CAMPAIGN_PLAN = p;
@@ -394,7 +400,7 @@ async function joinAllToGroup() {
     const jaRest = jaAll > jaTaken
       ? ` Взято ${num(jaTaken)} самых доверенных из ${num(jaAll)} — остальные можно добавить вторым запуском.`
       : '';
-    if (el) el.innerHTML = `<div style="padding:8px 10px;background:var(--bg2);border-radius:10px;line-height:1.6">🚪 Вступление запущено фоном (операция #${r.op_id}) — ${jaTaken} акк. вступают в «${esc(group)}».${jaRest} Прогресс — в разделе «Операции».</div>`;
+    if (el) el.innerHTML = `<div style="padding:8px 10px;background:var(--bg2);border-radius:10px;line-height:1.6">🚪 Вступление запущено фоном (операция #${r.op_id}) — ${jaTaken} акк. вступают в «${esc(group)}».${jaRest}${esc(r.note?' '+r.note:'')} Прогресс — в разделе «Операции».</div>`;
     toast('✅ Вступление запущено (операция #'+r.op_id+')');
   } catch(e) { if (el) el.innerHTML = '<span style="color:var(--red)">'+esc(errRu(e,'Ошибка'))+'</span>'; }
 }
@@ -413,7 +419,7 @@ async function openStarsMore() {
 
 async function openStars() {
   push('s-stars');
-  txt('starsStats','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('starsStats',_spinnerHtml);
   txt('starsExps','');
   try {
     const d = await api('/api/miniapp/stars');
@@ -460,7 +466,7 @@ function _starsExpsRender() {
 // и кнопку паузы — понять, можно ли уже менять цену, было нельзя.
 async function openStarsExp(expId) {
   push('s-starsexp');
-  txt('sxBody','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('sxBody',_spinnerHtml);
   try {
     const d = await api(`/api/miniapp/stars/experiment/${expId}`);
     const e = d.experiment||{};
@@ -574,7 +580,7 @@ async function openStarsExpModal(prefill) {
   document.getElementById('se-err').textContent = '';
   showModal('mo-starsexp');
   try {
-    const d = await api('/api/miniapp/bots');
+    const d = await api('/api/miniapp/bots?limit=' + BOT_PICK_LIMIT);
     const bots = d.bots || d || [];
     el.innerHTML = bots.length
       ? bots.map(b=>`<option value="${b.bot_id}">@${esc(b.username||b.first_name)}</option>`).join('')
@@ -635,7 +641,7 @@ async function toggleStarsExp(id) {
 // ── Ghost Engine ────────────────────────────────────────────────
 async function openGhost() {
   push('s-ghost');
-  txt('ghostList','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('ghostList',_spinnerHtml);
   try {
     const d = await api('/api/miniapp/ghost');
     const profiles = d.profiles||[];
@@ -668,7 +674,7 @@ async function openGhost() {
 async function openGhostDetail(id) {
   push('s-ghostdetail');
   _GHOST_CUR = id;
-  txt('ghdBody','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('ghdBody',_spinnerHtml);
   try {
     const d = await api(`/api/miniapp/ghost/${id}`);
     // Без профиля экран рисовался из пустоты и писал «Окно активности
@@ -773,6 +779,7 @@ async function deleteGhost(id, _el) {
 function _ghostBulkRender(profiles) {
   const box = document.getElementById('ghostBulk'); if (!box) return;
   const on = profiles.filter(p=>p.enabled).length, off = profiles.length - on;
+  GHOST_BULK_ON = on;
   if (profiles.length < 2) { box.style.display = 'none'; return; }
   box.style.display = 'flex';
   txt('ghostBulk', (on ? `<button class="btn btn-s" style="flex:1;font-size:var(--fs-md)" onclick="ghostBulkToggle(false)">⏸ Выключить всех (${on})</button>` : '')
@@ -780,7 +787,13 @@ function _ghostBulkRender(profiles) {
 }
 
 async function ghostBulkToggle(enabled) {
-  if (!enabled && !await askConfirm('Выключить призрака на всех аккаунтах? Настройки сохранятся, включить можно так же одной кнопкой.')) return;
+  // Число стоит на кнопке, а подтверждение говорило «на всех аккаунтах»: на
+  // флоте, где призрак включён у двух из сорока, это читается как «у сорока».
+  const _gn = Number(GHOST_BULK_ON || 0);
+  if (!enabled && !await askConfirm((_gn
+      ? `Выключить призрака на ${num(_gn)} ${plural(_gn,'аккаунте','аккаунтах','аккаунтах')}?`
+      : 'Выключить призрака на всех аккаунтах?')
+    + ' Настройки сохранятся, включить можно так же одной кнопкой.')) return;
   try {
     const r = await api('/api/miniapp/ghost/bulk_toggle', {method:'PUT', body:JSON.stringify({enabled})});
     toast((enabled ? '▶️ Включено: ' : '⏸ Выключено: ') + num(r.changed||0));
@@ -938,6 +951,11 @@ function openRegCheckMore() {
   return _loadRegCheckHistory(history, true);
 }
 
+async function regFollows() {
+  try { (await import('/miniapp/entity_follows.js')).openFollows(); }
+  catch(e) { toast('⚠️ '+errRu(e, 'Раздел не загрузился')); }
+}
+
 async function openRegCheck() {
   push('s-regcheck');
   const history = REGCHK_HISTORY = {session:_editorAuth(), rows:[], pending:false, hasMore:false};
@@ -947,7 +965,7 @@ async function openRegCheck() {
   // Пагинация истории: кнопка «Показать ещё» и смещение по уже показанным.
   const pager = (n, total) => moreBtn(n, total, 'openRegCheckMore()');
   const pageQS = 'limit=30'; // потолок страницы; догрузка — openRegCheckMore
-  txt('regCheckList','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('regCheckList',_spinnerHtml);
   txt('regCheckPager','');
   return _loadRegCheckHistory(history, false, emptyHistory, pager, pageQS);
 }
@@ -977,11 +995,11 @@ async function _loadRegCheckHistory(history, more, emptyHistory, pager) {
     if (!page.length && rcTotal > checks.length) {
       throw new Error('Не удалось подтвердить данные истории');
     }
-    const rendered = checks.length ? checks.map(_regCheckRow).join('')
+    const rendered = checks.length ? checks.map((...a) => _regCheckRow(...a)).join('')
       : (emptyHistory ? emptyHistory() : empty('📅','История пуста','Нажмите Проверить', {label:'📅 Проверить', fn:'openRegCheckModal()'}));
     history.rows = checks;
     history.hasMore = page.length > 0 && rcTotal > checks.length;
-    txt('regCheckList', rendered);
+    txt('regCheckList', '<button class="btn btn-s" style="width:100%;margin-bottom:8px" onclick="regFollows()">📌 За кем слежу</button>' + rendered);
     txt('regCheckPager',history.hasMore ? (pager ? pager(checks.length, rcTotal) : moreBtn(checks.length, rcTotal, 'openRegCheckMore()')) : '');
   } catch(e) {
     if (!current()) return;
@@ -1020,7 +1038,7 @@ function _regCheckRow(c) {
   const ico = {channel:'📢', supergroup:'👥', group:'👥', bot:'🤖'}[c.entity_type] || '👤';
   const dateValue = typeof c.reg_date === 'string' ? Date.parse(c.reg_date) : NaN;
   const date = Number.isFinite(dateValue)
-    ? (c.lower_bound_only ? 'не раньше ' : '') + new Date(dateValue).toLocaleDateString('ru-RU')
+    ? (c.lower_bound_only ? 'не раньше ' : '') + dt(dateValue,'d')
     : '❓ Дата не определена';
   const flags = (c.verified ? ' ✅' : '') + (c.premium ? ' ⭐' : '')
     + (c.scam ? ' ⛔' : '') + (c.fake ? ' ⛔' : '');
@@ -1047,14 +1065,27 @@ function _regCheckRow(c) {
     + range
     + (extra.length ? '<div style="font-size:var(--fs-sm);color:var(--hint);margin-top:2px">'
         + extra.join(' · ') + '</div>' : '')
+    // Дверь к наблюдению: id и тип объекта в строке уже есть, поэтому
+    // наблюдение ставится без повторного разбора ссылки. В боте такая кнопка
+    // была с самого начала, в мини-аппе — нет, и список наблюдения тоже.
+    + '<div style="display:flex;gap:6px;margin-top:8px">'
+    + '<button class="btn btn-s" style="flex:1;padding:8px 10px;font-size:var(--fs-sm)" onclick="fwFollow('
+    + Number(c.entity_id) + ", '" + escJs(String(c.entity_name || c.username || c.entity_id))
+    + '\')">📌 Следить</button>'
+    + '<button class="btn btn-s" style="flex:1;padding:8px 10px;font-size:var(--fs-sm)" onclick="openFollows()">👀 Наблюдение</button>'
+    + '</div>'
     + '</div>';
 }
 
 // ── DM Campaigns ────────────────────────────────────────────────
 async function openDmCampaigns(more) {
+  // Поля вариантов ставим здесь же: модалка лежит в разметке всегда, а код,
+  // до которого нельзя дойти по вызовам, ленивая нарезка оставляет в странице
+  // первого открытия (services/miniapp_lazy.py).
+  cmpVarMount();
   if (!more) {
     push('s-dmcampaigns');
-    txt('dmStats','<div class="spin-wrap"><div class="spin"></div></div>');
+    txt('dmStats',_spinnerHtml);
     txt('dmList','');
     CUR_DM_CAMPAIGNS = []; DM_CMP_TOTAL = 0;
   }
@@ -1085,6 +1116,9 @@ async function openDmCampaigns(more) {
       const etaTxt = (c.eta_seconds && (c.status==='running'||c.status==='paused'||c.status==='draft'))
         ? ' · ⏳ ~'+humanDur(c.eta_seconds) : '';
       const failTxt = fl ? ` · ❌ ${fl}` : '';
+      // Доля ответов — то, ради чего рассылку запускают. Показываем, только
+      // когда она посчитана: процента нет — строки нет, а не ноль процентов.
+      const replyTxt = _dmReplyTxt(c);
       const bar = (c.status==='running'||c.status==='paused')
         ? `<div style="height:4px;background:var(--bg);border-radius:2px;margin-top:5px;overflow:hidden">
              <div style="height:100%;width:${pct}%;background:var(--green)"></div>
@@ -1094,7 +1128,7 @@ async function openDmCampaigns(more) {
         <div class="row-ico" style="background:var(--bg-blue-16)">✉️</div>
         <div class="row-body tap" onclick="openDmReport(${c.id})" title="Показать отчёт: кому дошло и почему нет">
           <div class="row-name">${esc(c.name)}</div>
-          <div class="row-val">${DM_STATUS[c.status]||c.status||'—'} · 🎯 ${esc(DM_TARGET[c.target_type]||c.target_type||'—')} · ${snt}/${tot} отправлено${failTxt}${etaTxt}</div>
+          <div class="row-val">${DM_STATUS[c.status]||c.status||'—'} · 🎯 ${esc(DM_TARGET[c.target_type]||c.target_type||'—')} · ${snt}/${tot} отправлено${failTxt}${etaTxt}${replyTxt}</div>
           ${bar}
         </div>
         <div class="row-right" style="display:flex;gap:6px;align-items:center">
@@ -1174,7 +1208,7 @@ function dmrGoReason(i) {
 async function openDmReport(id) {
   push('s-dmreport');
   _DMR_ID = id;
-  txt('dmrBody','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('dmrBody',_spinnerHtml);
   try {
     const d = await api('/api/miniapp/dm_campaign/'+id+'/report');
     const c = d.campaign||{};
@@ -1197,6 +1231,18 @@ async function openDmReport(id) {
       <div class="kpi-card"><div class="kpi-val" style="color:${left?'var(--orange)':'var(--hint)'}">${
         tot ? num(left) : '—'}</div><div class="kpi-lbl">Осталось</div></div>
     </div>`;
+    // Кампания, начатая до исправления журнала: часть получателей без id
+    // записана без имени — сервер объясняет это словами.
+    // Ответили ли вообще: ради ответов рассылку и запускают. Процент — только
+    // от тех отправок, по которым ответ ВИДЕН: у аккаунта без сбора входящих
+    // мы не знаем, ответили ему или нет, и «нет ответа» было бы враньём.
+    h += _dmrRepliesHtml(d.replies) + _dmrVariantsHtml(d.variants);
+    h += _dmrFollowupHtml(d.replies);
+    h += '<button class="btn btn-s" style="width:100%;margin:0 0 10px"'
+      + ' onclick="dmrReportCsv()">📄 Отчёт файлом (CSV)</button>';
+    if (d.legacy_note) {
+      h += `<div class="li-sub wrap" style="padding:0 4px 10px">${esc(d.legacy_note)}</div>`;
+    }
     if (!_DMR_STATUSES.length) {
       h += empty('📭','Отправок ещё не было','Отчёт заполнится, как только кампания начнёт отправлять');
     } else {
@@ -1255,12 +1301,12 @@ async function openDmReport(id) {
 async function openDmLog(q) {
   if (_DMR_ID == null) return;
   _DMRL_Q = {status:(q&&q.status)||'', reason:(q&&q.reason)||'',
-             failed:!!(q&&q.failed),
+             failed:!!(q&&q.failed), replies:!!(q&&q.replies),
              title:(q&&q.title)||'Получатели'};
   _DMRL_OFFSET = 0; _DMRL_TOTAL = 0; _DMR_LOG = [];
   push('s-dmrlog');
   txt('dmrl-title', _DMRL_Q.title);
-  txt('dmrlBody','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('dmrlBody',_spinnerHtml);
   loadDmLogPage();
 }
 
@@ -1273,6 +1319,9 @@ async function loadDmLogPage() {
   if (!_DMRL_Q) return;
   try {
     const p = new URLSearchParams({limit:'100', offset:String(_DMRL_OFFSET)});
+    // Ответившие живут в том же экране списка: новый экран ради одного списка
+    // владельцу не нужен, а разметка монолита за него платит.
+    if (_DMRL_Q.replies) return loadDmRepliesPage(p);
     if (_DMRL_Q.status) p.set('status', _DMRL_Q.status);
     if (_DMRL_Q.reason) p.set('reason', _DMRL_Q.reason);
     if (_DMRL_Q.failed) p.set('failed', '1');
@@ -1322,6 +1371,7 @@ function editDm(id) {
   const md = document.getElementById('cmpMedia'); if (md) md.value = p.media_url || '';
   const q = document.getElementById('cmpQuiet'); if (q) q.checked = p.quiet_hours !== false;
   const nf = document.getElementById('cmpNameFb'); if (nf) nf.value = p.name_fallback || '';
+  cmpVarFill(p);
   // Аудиторию не трогаем: показываем как есть и блокируем выбор.
   const tt = document.getElementById('cmpTargetType');
   if (tt) {
@@ -1361,6 +1411,7 @@ function copyDm(id) {
   const md = document.getElementById('cmpMedia'); if (md) md.value = p.media_url || '';
   const q = document.getElementById('cmpQuiet'); if (q) q.checked = p.quiet_hours !== false;
   const nf = document.getElementById('cmpNameFb'); if (nf) nf.value = p.name_fallback || '';
+  if (typeof cmpVarFill === 'function') cmpVarFill(p);
   const e = document.getElementById('cmpErr');
   e.textContent = 'Текст и настройки скопированы. Выберите аудиторию: тем, кому уже писала исходная кампания, эта напишет ещё раз.';
   e.style.display = 'block';
@@ -1385,7 +1436,7 @@ async function launchDm(id, status) {
     : retrying
       ? 'Повторить запуск? Уже отправленным получателям повторно не пойдёт — движок пропускает их по журналу.'
       : 'Запустить кампанию?';
-  if (!await askConfirm(msg)) return;
+  if (!await askConfirm(msg + await _dmAudienceNote(id))) return;
   try {
     await api(`/api/miniapp/dm_campaign/${id}/launch`,{method:'POST'});
     toast(resuming ? '▶️ Кампания возобновлена' : retrying ? '↻ Запуск повторён' : '▶️ Кампания запущена');
@@ -1461,7 +1512,7 @@ async function openWarmupModal() {
   document.getElementById('warmupDays').value='';
   applyFormPrefs('warmup', {plan:'warmupPlan', profile:'warmupProfile', niche:'warmupNiche', daily:'warmupDaily', days:'warmupDays'});
   document.getElementById('warmupMbg').classList.add('show');
-  accPickerSearchBox('warmupAccSel', _warmupLoadAccs);
+  accPickerScoped('warmupAccSel', _warmupLoadAccs);
   _warmupLoadAccs('');
 }
 
@@ -1536,8 +1587,19 @@ async function submitWarmup() {
     return;
   }
   const ids = [...document.getElementById('warmupAccSel').selectedOptions].map(o=>parseInt(o.value)).filter(Boolean);
-  if (!ids.length) { errEl.textContent='Выберите аккаунт'; return; }
-  const payload = ids.length===1 ? {account_id: ids[0]} : {account_ids: ids};
+  // Над списком можно выбрать всю экосистему: число её живых аккаунтов
+  // считает сервер, и запуск уходит с account_select.
+  const E = accPickerEco('warmupAccSel'), eco = E.eco, nAcc = eco ? E.n : ids.length;
+  if (E.err || !nAcc) { errEl.textContent = E.err || 'Выберите аккаунт'; return; }
+  // Сервер (`_WARMUP_MANY_MAX`) отбивает ВЕСЬ запрос, если выбрано больше:
+  // без этой проверки владелец узнавал о пределе уже после отбора.
+  if (nAcc > WARMUP_MANY_MAX) {
+    errEl.textContent = 'За раз — не больше ' + num(WARMUP_MANY_MAX)
+      + ' аккаунтов. Сейчас их ' + num(nAcc) + '.';
+    return;
+  }
+  const payload = eco ? accPickerPayload('warmupAccSel', ids)
+    : ids.length===1 ? {account_id: ids[0]} : {account_ids: ids};
   Object.assign(payload, {plan_type, profile_type, niche});
   if (custom_channels) payload.custom_channels = custom_channels;
   if (dailyRaw) payload.daily_actions = parseInt(dailyRaw);
@@ -1546,12 +1608,12 @@ async function submitWarmup() {
   btn.disabled=true; btn.textContent='Запускаю…';
   try {
     const r = await api('/api/miniapp/warmup',{method:'POST',body:JSON.stringify(payload)});
-    if (ids.length===1) {
+    if (!eco && ids.length===1) {
       const chNote = r.custom_channels ? `, ${r.custom_channels} своих каналов` : '';
       toast(`🌱 Прогрев запущен (#${r.op_id}): ${r.daily_actions} действ./день${chNote}`);
     } else {
       const ref = r.refused||[];
-      let msg = `🌱 Прогрев запущен: ${r.started} из ${ids.length}`;
+      let msg = `🌱 Прогрев запущен: ${r.started} из ${nAcc}`;
       if (ref.length) msg += ` · не запущено ${ref.length}: ${ref[0].reason}`;
       toast(msg);
       if (!r.started) { errEl.textContent = ref.length ? ref[0].reason : 'Ни один аккаунт не подошёл'; return; }
@@ -1585,7 +1647,7 @@ async function openWarmup(more) {
   if (more) { openWarmupPage(true); return; }
   push('s-warmup');
   _WU_PLANS = []; _WU_PAGE = null;
-  txt('warmupStats','<div class="spin-wrap"><div class="spin"></div></div>');
+  txt('warmupStats',_spinnerHtml);
   txt('warmupList','');
   const warnBox = document.getElementById('warmupWarn');
   if (warnBox) { warnBox.style.display='none'; warnBox.innerHTML=''; }
@@ -1609,6 +1671,7 @@ async function openWarmup(more) {
     _WU_PAGE = d.page||null;
     const bulkBox = document.getElementById('warmupBulk');
     if (bulkBox) bulkBox.style.display = plans.some(p=>p.status==='active'||p.status==='paused') ? 'flex' : 'none';
+    wuSessions();
     if (!plans.length) { txt('warmupList', empty('🌱','Нет планов прогрева','Нажмите + Запустить', {label:'🌱 Запустить прогрев', fn:'openWarmupModal()'})); return; }
     warmupRenderList();
   } catch(e) {
@@ -1657,3 +1720,331 @@ async function openWarmupPage() {
 }
 
 function warmupMore() { openWarmupPage(); }
+
+// Сессии прогрева, заведённые в боте (несколько аккаунтов и список целей,
+// обход раз в сутки). Блок под планами появляется, только если такие сессии
+// есть. kind: '' — перечитать список; 'log' — журнал сессии id; 'active' или
+// 'paused' — сменить состояние; 'delete' — удалить после подтверждения.
+async function wuSessions(kind, id) {
+  let box = document.getElementById('wuSess');
+  const list = document.getElementById('warmupList');
+  if (!box && list) { box = document.createElement('div'); box.id = 'wuSess'; list.insertAdjacentElement('afterend', box); }
+  if (!box || box.dataset.busy) return;
+  const scope = _editorAuth(), here = () => box.isConnected && scope === _editorAuth();
+  const base = '/api/miniapp/warmup/sessions';
+  box.dataset.busy = '1';
+  try {
+    if (kind === 'log') {
+      const d = await api(base + '/' + Number(id));
+      if (!here()) return;
+      const el = document.getElementById('wuSessLog' + Number(id));
+      if (el) el.innerHTML = (d.log || []).map(l => '<div class="li-sub">' + (l.success ? '✅ ' : '❌ ') +
+        esc(l.action) + (l.target ? ' → ' + esc(l.target) : '') + (l.account_name ? ' · ' + esc(l.account_name) : '') + '</div>').join('')
+        || '<div class="li-sub">Действий ещё не было</div>';
+      if (el && d.truncated) el.insertAdjacentHTML('beforeend', '<div class="li-sub">Показаны последние 15 действий</div>');
+      return;
+    }
+    if (kind === 'delete' && !await askConfirm('Удалить сессию прогрева #' + Number(id) + '? Журнал её действий тоже удалится.')) return;
+    if (kind === 'delete') await api(base + '/' + Number(id), {method:'DELETE'});
+    else if (kind) await api(base + '/' + Number(id) + '/status', {method:'POST', body:JSON.stringify({status:kind})});
+    const d = await api(base);
+    if (!here()) return;
+    const rows = d.sessions || [];
+    // Строка без номера сессии не рисуется вовсе: её кнопки звали бы
+    // /warmup_sessions/NaN, а её журнал получал бы id `wuSessLogundefined` —
+    // живой обход находил по два таких узла с одним id. И каждое число идёт
+    // через num(), а подпись через oneOf(): поле, которого в ответе нет,
+    // печаталось на экране словом «undefined», и владелец читал его как
+    // НАЗВАНИЕ, а не как «данных нет».
+    const _wuRows = rows.filter(s => Number.isFinite(Number(s && s.id)));
+    box.innerHTML = !_wuRows.length ? '' : '<div class="sec">Сессии прогрева из бота</div>' + _wuRows.map(s =>
+      '<div class="li" style="cursor:default;align-items:flex-start"><div class="li-body">' +
+      '<div class="li-name">Сессия #' + Number(s.id) + ' · ' + esc(oneOf(s.plan_label, 'план без названия')) + '</div>' +
+      '<div class="li-sub">' + esc(oneOf(s.status_label, 'состояние неизвестно')) + ' · день ' + num(s.current_day) + ' из ' + num(s.target_days) + ' · ' +
+      num(s.accounts) + ' акк. → ' + num(s.targets) + ' целей · до ' + num(s.daily_actions) + ' действий в день</div>' +
+      '<div id="wuSessLog' + s.id + '"></div><div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap">' +
+      '<button type="button" class="btn btn-s" style="min-height:40px" onclick="wuSessions(\'log\',' + s.id + ')">Журнал</button>' +
+      '<button type="button" class="btn btn-s" style="min-height:40px" onclick="wuSessions(\'' + (s.status === 'active' ? 'paused' : 'active') + '\',' + s.id + ')">' +
+      (s.status === 'active' ? 'Пауза' : 'Вернуть в работу') + '</button>' +
+      '<button type="button" class="btn btn-s" style="min-height:40px" onclick="wuSessions(\'delete\',' + s.id + ')">Удалить</button>' +
+      '</div></div></div>').join('') + (d.has_more ? '<div class="li-sub">Показаны 50 последних из ' + num(d.total) + '</div>' : '');
+  } catch (e) {
+    if (here()) toast('⚠️ ' + errRu(e, 'Не удалось загрузить сессии прогрева'));
+  } finally {
+    delete box.dataset.busy;
+  }
+}
+
+function _dmrRepliesHtml(r) {
+  if (!r || !Number(r.sent || 0)) return '';
+  const val = r.share === null || r.share === undefined ? '—' : (r.share + '%');
+  const tone = r.share === null || r.share === undefined ? 'color:var(--hint)'
+    : kpiTone(Number(r.share), 'green');
+  return `<div style="display:flex;gap:10px;padding:0 0 10px">
+      <div class="kpi-card tap-card" onclick="openDmLog({replies:true,title:'Кто ответил'})"
+           role="button" tabindex="0">
+        <div class="kpi-val" style="${tone}">${num(r.replied || 0)}</div>
+        <div class="kpi-lbl">Ответили ›</div></div>
+      <div class="kpi-card"><div class="kpi-val" style="${tone}">${val}</div>
+        <div class="kpi-lbl">Доля ответов</div></div>
+    </div>
+    <div class="li-sub wrap" style="padding:0 4px 10px">${esc(r.note || '')}</div>`;
+}
+
+// A/B-варианты текста. Поля создаёт модуль, а не монолит index.html: монолиту
+// расти нельзя. Один текст — поля пустые, и кампания ведёт себя как прежде.
+function cmpVarMount() {
+  const nf = document.getElementById('cmpNameFb');
+  if (!nf || document.getElementById('cmpVarB')) return;
+  const box = document.createElement('div');
+  // Своё имя блоку нужно, чтобы отметка «поля уже заполнены» лежала на нём, а
+  // не в переменной модуля (см. cmpVarSeen). Имени нет в mini_app/lazy_boot.txt,
+  // поэтому ленивую нарезку оно никуда не пришпиливает.
+  box.id = 'cmpVarBox';
+  box.style.marginTop = '10px';
+  box.innerHTML = '<label style="font-size:var(--fs-sm);color:var(--hint)">'
+    + 'A/B-варианты текста (необязательно)</label>'
+    + '<textarea id="cmpVarB" rows="3" maxlength="4096" class="ff-control ff-gap"'
+    + ' placeholder="Вариант B — второй текст"></textarea>'
+    + '<textarea id="cmpVarC" rows="3" maxlength="4096" class="ff-control ff-gap"'
+    + ' placeholder="Вариант C — третий текст"></textarea>'
+    + '<div class="li-sub wrap">Кому какой вариант — решает продукт, по одному'
+    + ' и тому же правилу: при перезапуске человек получит тот же текст.'
+    + ' Сравнение по ответам появится в отчёте кампании.</div>';
+  nf.parentNode.insertBefore(box, nf.nextSibling);
+  cmpVarSeen(box);
+}
+
+// Модалку открывают кнопки монолита index.html, которому расти нельзя.
+// Обёртка над openCmpModal не годится (ссылка-значение тянет код в первый
+// экран: +409 Б gzip), и за `#cmpMbg` следить тоже нельзя — это селектор из
+// mini_app/lazy_boot.txt, и упоминание пришпиливает функцию туда же. Поэтому
+// следим за СВОИМ блоком: появился на экране — модалку открыли.
+// Отметка «поля уже заполнены» живёт НА САМОМ блоке (data-filled), а не в
+// переменной модуля: переменная модуля — это код, исполняемый при загрузке
+// модуля, а он запрещён (tests/test_miniapp_app_modules_load_order.py).
+function cmpVarSeen(box) {
+  if (typeof IntersectionObserver !== 'function') return;
+  new IntersectionObserver(function (es) {
+    if (!es.some(e => e.isIntersecting)) return;
+    // Правка и копия заполняют поля сами, сразу после открытия: их значения
+    // не трогаем, иначе владелец потерял бы свой же текст.
+    if (box.dataset.filled === '1') box.dataset.filled = '';
+    else cmpVarFill(null);
+  }).observe(box);
+}
+
+function cmpVarFill(p) {
+  cmpVarMount();
+  const box = document.getElementById('cmpVarBox');
+  if (p && box) box.dataset.filled = '1';
+  const v = (p && p.variants) || [];
+  const b = document.getElementById('cmpVarB'); if (b) b.value = v[0] || '';
+  const c = document.getElementById('cmpVarC'); if (c) c.value = v[1] || '';
+}
+
+function cmpVarValues() {
+  return [document.getElementById('cmpVarB')?.value || '',
+          document.getElementById('cmpVarC')?.value || ''].map(x => x.trim()).filter(Boolean);
+}
+
+// Сравнение вариантов в отчёте: победителя объявляем, только когда он есть.
+function _dmrVariantsHtml(v) {
+  if (!v || !(v.items || []).length) return '';
+  const rows = v.items.map(function (it) {
+    const val = it.share === null || it.share === undefined ? '—' : (it.share + '%');
+    const win = v.winner !== null && v.winner !== undefined && it.variant === v.winner;
+    return '<div class="li"><div class="row-body"><div class="row-name">'
+      + (win ? '🏆 ' : '') + 'Вариант ' + esc(it.label) + '</div>'
+      + '<div class="li-sub wrap">Ответили ' + num(it.replied || 0) + ' из '
+      + num(it.measured || 0) + ', по которым ответ виден'
+      + _dmrVariantMoney(it) + '</div></div>'
+      + '<div class="row-right"><span class="badge b-bl">' + esc(val) + '</span></div></div>';
+  }).join('');
+  return '<div class="sec">A/B-варианты</div><div class="lst">' + rows + '</div>'
+    + (v.verdict ? '<div class="li-sub wrap" style="padding:6px 4px 10px">'
+        + esc(v.verdict) + '</div>' : '')
+    + (v.money_verdict ? '<div class="li-sub wrap" style="padding:0 4px 10px">💰 '
+        + esc(v.money_verdict) + '</div>' : '')
+    + _dmrKeepWinnerHtml(v);
+}
+
+// Самое дешёвое касание — второе по тому, кто первое уже видел. Собрать его
+// руками (выгрузить журнал, вычесть ответивших, вставить список) на тысяче
+// получателей не делает никто, поэтому кнопка стоит прямо в отчёте.
+function _dmrFollowupHtml(r) {
+  if (!r || !Number(r.sent || 0)) return '';
+  return '<button class="btn btn-s" style="width:100%;margin:0 0 10px" '
+    + 'onclick="dmrFollowup()">📣 Собрать дожим по молчавшим</button>';
+}
+
+async function dmrFollowup() {
+  const id = _DMR_ID;
+  if (id == null) return;
+  let d;
+  try {
+    d = await api('/api/miniapp/dm_campaign/' + id + '/followup');
+  } catch (e) { toast('⚠️ ' + errRu(e, 'Не удалось посчитать молчавших')); return; }
+  // Сколько их — считает база, и только по тем аккаунтам, где ответ вообще
+  // виден. Поэтому и число, и объяснение берём с сервера, а не считаем тут.
+  if (!Number(d.silent || 0) || !(d.targets || []).length) {
+    toast('📭 ' + (d.note || 'Дожимать некого')); return;
+  }
+  if (!await askConfirm('Собрать черновик «' + (d.name || 'Дожим') + '»?\n\n'
+      + (d.note || ''))) return;
+  try {
+    // Создаёт кампанию ОДНА дверь на весь продукт — та же, что и обычную
+    // (ратчет tests/test_dm_campaign_single_create_route.py). Дожим идёт
+    // через неё со своим списком получателей, а не заводит вторую.
+    const r = await api('/api/miniapp/dm_campaigns', {
+      method: 'POST',
+      body: JSON.stringify({name: d.name, text: d.text,
+                            target_type: 'import_list', import_list: d.targets})
+    });
+    const n = Number(r.total_targets || d.targets.length);
+    toast('✅ Черновик собран: ' + num(n) + ' '
+      + plural(n, 'получатель', 'получателя', 'получателей'));
+    openDmCampaigns();
+  } catch (e) { toast('⚠️ ' + errRu(e, 'Не удалось собрать дожим')); }
+}
+
+// Продают не ответы. Текст, на который охотно спрашивают «сколько стоит?» и
+// никто не покупает, выигрывал A/B и проигрывал кассе. Суммы печатаются ПО
+// ВАЛЮТАМ: рубли с евро в одно число не складываются.
+function _dmrVariantMoney(it) {
+  const rev = it.revenue || [];
+  if (!it.buyers && !rev.length) return '';
+  const money = rev.map(function (r) {
+    return num(Math.round((r.total_cents || 0) / 100)) + ' ' + esc(r.currency || '');
+  }).join(' + ');
+  const who = it.buyers
+    ? num(it.buyers) + ' ' + plural(it.buyers, 'покупатель', 'покупателя', 'покупателей')
+    : '';
+  return '<br>💰 ' + [who, money].filter(Boolean).join(' · ');
+}
+
+// Победителя мало назвать — на него надо перевести ОСТАВШУЮСЯ аудиторию, и
+// это делалось руками: скопировать текст, стереть варианты, пересоздать
+// кампанию. Кнопка стоит ровно там, где победитель и назван.
+function _dmrKeepWinnerHtml(v) {
+  const has = v.forced !== null && v.forced !== undefined;
+  if (has) {
+    const it = (v.items || []).filter(function (x) { return x.variant === v.forced; })[0];
+    return '<div class="li-sub wrap" style="padding:0 4px 6px">🏆 Всем оставшимся пишем '
+      + 'вариантом ' + esc((it && it.label) || String(v.forced)) + '.</div>'
+      + '<button class="btn btn-s" style="width:100%;margin:0 0 10px" '
+      + 'onclick="dmrKeepWinner(true)">↩️ Вернуть чередование вариантов</button>';
+  }
+  if (v.winner === null || v.winner === undefined) return '';
+  const it = (v.items || []).filter(function (x) { return x.variant === v.winner; })[0];
+  return '<button class="btn btn-s" style="width:100%;margin:0 0 10px" '
+    + 'onclick="dmrKeepWinner(false)">🏆 Писать всем оставшимся вариантом '
+    + esc((it && it.label) || '') + '</button>';
+}
+
+async function dmrKeepWinner(off) {
+  if (!off && !await askConfirm('Писать всем оставшимся победившим вариантом?\n\n'
+      + 'Уже отправленным это ничего не меняет, а тексты кампании остаются на '
+      + 'месте: отчёт по вариантам продолжит читаться как раньше. Вернуть '
+      + 'чередование можно тем же тапом.')) return;
+  try {
+    await api('/api/miniapp/dm_campaign/' + _DMR_ID + '/keep_winner',
+      {method: 'POST', body: JSON.stringify({off: !!off})});
+    toast(off ? '↩️ Чередование вариантов вернули' : '🏆 Победивший вариант закреплён');
+    openDmReport(_DMR_ID);
+  } catch (e) { toast('⚠️ ' + errRu(e, 'Не удалось изменить вариант')); }
+}
+
+// Кто ответил: строка ведёт в саму переписку, а не в ещё один список чисел.
+async function loadDmRepliesPage(p) {
+  try {
+    const d = await api('/api/miniapp/dm_campaign/' + _DMR_ID + '/replies?' + p.toString());
+    const page = listOf(d, 'items');
+    _DMR_LOG = _DMRL_OFFSET ? _DMR_LOG.concat(page) : page;
+    _DMRL_TOTAL = totalOf(d, _DMR_LOG);
+    if (!_DMR_LOG.length) {
+      txt('dmrlBody', empty('📭', 'Ответивших пока нет',
+        'Ответом считаем входящее от того же человека после нашей отправки'));
+      return;
+    }
+    txt('dmrlBody', '<div class="lst">' + _DMR_LOG.map(function (r, i) {
+      // Номера может не быть вовсе: «ID undefined» читается как поломка.
+      const _pid = Number(r.peer_user_id || 0);
+      const nm = r.name || (r.username ? '@' + r.username
+                : (_pid ? 'ID ' + _pid : 'Без имени'));
+      const when = r.reply_at ? dt(r.reply_at) : '';
+      const vr = r.variant === null || r.variant === undefined ? ''
+        : ' · вариант ' + esc(String.fromCharCode(65 + Number(r.variant)));
+      return '<div class="li tap" onclick="dmrOpenPeer(' + i + ')" role="button" tabindex="0">'
+        + '<div class="row-body"><div class="row-name">' + esc(nm) + '</div>'
+        + '<div class="li-sub wrap">Ответ ' + esc(when) + esc(vr) + '</div>'
+        // Наш же покупатель: ему не продают заново, а дожимают счёт или
+        // предлагают следующее. Висящий счёт — деньги, поэтому он красный.
+        + _dmrBuyerHtml(r.orders) + '</div>'
+        + '<span class="chev">›</span></div>';
+    }).join('') + '</div>' + moreBtn(_DMR_LOG.length, _DMRL_TOTAL, 'openDmLogMore()'));
+  } catch (e) {
+    txt('dmrlBody', errHtml(errRu(e), 'loadDmLogPage()'));
+  }
+}
+
+function _dmrBuyerHtml(o) {
+  if (!o || !o.note) return '';
+  return '<div class="li-sub wrap" style="color:'
+    + (o.overdue ? 'var(--danger)' : 'var(--hint)') + '">'
+    + (o.overdue ? '💳 ' : '🧾 ') + esc(o.note) + '</div>';
+}
+
+function dmrOpenPeer(i) {
+  const r = (_DMR_LOG || [])[i];
+  if (!r) { toast('⚠️ Строка не найдена — обновите список'); return; }
+  if (typeof openInboxWith !== 'function') {
+    toast('⚠️ Переписки ещё не загрузились — попробуйте ещё раз');
+    return;
+  }
+  openInboxWith(r.peer_user_id, r.name);
+}
+
+// Отчёт файлом: на экране его листают, а работают с ним в таблице — вычистить
+// мёртвые контакты, отдать коллеге, сверить с площадкой. Собирает файл сервер
+// тем же журналом, а не экран из загруженной страницы.
+function dmrReportCsv() {
+  if (_DMR_ID == null) { toast('⚠️ Сначала откройте отчёт кампании'); return; }
+  return openTicketLink('/api/miniapp/dm_campaign/' + _DMR_ID + '/report.csv',
+    '✅ Файл отчёта кампании открывается…');
+}
+
+// Доля ответов в строке списка: пусто, пока мерить не на чем.
+function _dmReplyTxt(c) {
+  if (!c || c.reply_share === null || c.reply_share === undefined) return '';
+  return ' · 💬 ' + c.reply_share + '% ответов из ' + num(c.reply_measured || 0);
+}
+
+// Кого рассылка тронет НА САМОМ ДЕЛЕ — до запуска, а не в отчёте, когда
+// аккаунты уже писали. Аудиторию считает тем же чтением, что и движок:
+// получатели, отсев реестра «не писать», прошлые прогоны, срок по темпу.
+// Сбой подсчёта не блокирует запуск (решать владельцу), но и не рисует ноль:
+// ноль здесь читался бы как «рассылка никого не тронет».
+async function _dmAudienceNote(id) {
+  try {
+    const d = await api('/api/miniapp/dm_campaign/' + Number(id) + '/audience');
+    if (!d || !d.ok) return '\n\nАудиторию посчитать не удалось — запуск покажет её в отчёте.';
+    const n = Number(d.targets || 0);
+    if (!n) {
+      return '\n\n⚠️ Получателей сейчас НЕТ: всем из этой аудитории уже писали, '
+        + 'либо они в реестре «не писать». Запуск закончится ничем.';
+    }
+    let s = '\n\nПолучит сообщение: ' + num(n) + ' '
+      + plural(n, 'человек', 'человека', 'человек');
+    if (d.eta_seconds) s += ' · займёт ~' + humanDur(d.eta_seconds);
+    if (d.opted_out) s += '\nПропустим по реестру «не писать»: ' + num(d.opted_out);
+    if (d.already) s += '\nУже обработано в прошлых прогонах: ' + num(d.already);
+    // Просил не писать, но в реестре его нет: реестр наполняет тап оператора, а
+    // просьба осталась словами в переписке. Запрета нет — решает владелец, — но
+    // сказать об этом надо ДО запуска, а не в отчёте.
+    if (d.asked_stop_note) s += '\n\n⚠️ ' + d.asked_stop_note;
+    return s;
+  } catch (e) {
+    return '\n\nАудиторию посчитать не удалось (' + errRu(e) + ').';
+  }
+}

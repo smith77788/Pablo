@@ -10,13 +10,24 @@ from services.mini_app_api import _retry_failed_ops_core
 
 
 class _Pool:
-    def __init__(self, rows):
+    """Двойник пула. `fetchval` обязателен: когда повторять нечего,
+    `resubmit_unfinished` спрашивает у базы, не ждёт ли владелец разбора
+    сорвавшейся операции (`has_pending_dead_letter_receipt`). Без этого метода
+    тест падал на AttributeError и не проверял НИЧЕГО из того, ради чего
+    написан."""
+
+    def __init__(self, rows, *, fetchval=False):
         self._rows = rows
+        self._fetchval = fetchval
 
     async def fetch(self, q, *a):
         return self._rows
 
     async def fetchval(self, query, *args):
+        # Блип базы задаётся через `fetchval=`: ответ «нечего повторять» не
+        # должен превращаться в «не удалось повторить» (см. тест ниже).
+        if isinstance(self._fetchval, BaseException):
+            raise self._fetchval
         # Empty fixture still exercises both owner-scoped reason checks.
         assert "SELECT EXISTS" in query and "owner_id=$1" in query
         assert args[:2] == (1, 24)
@@ -24,7 +35,7 @@ class _Pool:
             assert "dead_letter_receipt_due_at IS NOT NULL" in query
         else:
             assert len(args) == 3 and "starts_with" in query
-        return False
+        return self._fetchval
 
 
 async def test_retry_skips_mass_publish_and_submits_rest(monkeypatch):
@@ -79,6 +90,16 @@ async def test_retry_empty(monkeypatch):
     res = await _retry_failed_ops_core(_Pool([]), uid=1)
     assert (res["ok"], res["retried"], res["skipped"]) == (True, 0, 0)
     assert res["receipt_pending"] is res["restore_review_required"] is False
+
+
+async def test_a_db_blip_does_not_turn_nothing_to_retry_into_an_error():
+    """Блип базы на подсказке о разборе не должен ронять весь ответ.
+
+    Спрашивается она только тогда, когда повторять нечего, — то есть ответ
+    «нечего повторять» превращался в «не удалось повторить» на ровном месте."""
+    res = await _retry_failed_ops_core(
+        _Pool([], fetchval=RuntimeError("база моргнула")), uid=1)
+    assert (res["ok"], res["retried"]) == (True, 0)
 
 
 async def test_build_ecosystem_core_creates_and_adds_channels(monkeypatch):

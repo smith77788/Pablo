@@ -568,20 +568,14 @@ def validate_start_param(param: str) -> bool:
     return bool(re.match(r'^[a-zA-Z0-9_-]{1,64}$', param.strip()))
 
 
-# ── SQL Injection Prevention ───────────────────────────────────────────────────
-
-# Characters that are dangerous in SQL when not parameterized.
-_SQL_INJECTION_CHARS = re.compile(r"['\";\\]|--|/\*|\*/|xp_|sp_|UNION|SELECT|INSERT|UPDATE|DELETE|DROP|ALTER|CREATE", re.IGNORECASE)
-
-
-def check_sql_suspicious(value: str) -> bool:
-    """Return True if value contains suspicious SQL patterns.
-
-    Note: This is adefense-in-depth check. Primary protection is parameterized queries.
-    """
-    if not value:
-        return False
-    return bool(_SQL_INJECTION_CHARS.search(value))
+# ── SQL ───────────────────────────────────────────────────────────────────────
+# Фильтра «подозрительных» символов в пользовательском тексте здесь больше нет
+# (check_sql_suspicious, до 23.12.2026). Он отклонял любой текст с апострофом,
+# кавычкой, точкой с запятой или словами update/create/select, а уже
+# поставленную рассылку молча гасил статусом «blocked». Все запросы
+# параметризованы — текст пользователя в SQL не подставляется, так что фильтр
+# ничего не защищал, а людям мешал. Имена таблиц/колонок — только
+# sanitize_identifier ниже.
 
 
 def sanitize_identifier(value: str, max_len: int = 64) -> Optional[str]:
@@ -928,7 +922,20 @@ async def read_capped(resp, max_bytes: int) -> bytes:
     resp.read() тянет в память всё, что пришлёт сервер: «картинка» на 10 ГБ
     валила процесс раньше, чем срабатывала проверка размера.
     """
-    data = await resp.content.read(max_bytes + 1)
+    content = resp.content
+    data = await content.read(max_bytes + 1)
+    # StreamReader.read(n) отдаёт то, что уже пришло, а не n байт: тело
+    # из нескольких кусков обрезалось на первом (картинки ИИ-постов выходили
+    # полоской сверху). Дочитываем до конца потока или до лимита.
+    at_eof = getattr(content, "at_eof", None)
+    if callable(at_eof):
+        buf = bytearray(data)
+        while len(buf) <= max_bytes and not at_eof():
+            chunk = await content.read(max_bytes + 1 - len(buf))
+            if not chunk:
+                break
+            buf += chunk
+        data = bytes(buf)
     if len(data) > max_bytes:
         raise ValueError(f"Файл больше {max_bytes // (1024 * 1024)} МБ")
     return data

@@ -16,6 +16,7 @@ duck-typed: тестируются без aiogram (в тест-среде его
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+import datetime
 import json
 import logging
 from typing import Any
@@ -93,15 +94,47 @@ def media_of(message: Any) -> dict[str, Any]:
 
 
 def _msg_date(message: Any):
-    """datetime сообщения (edit_date приоритетнее, если есть)."""
-    return getattr(message, "edit_date", None) or getattr(message, "date", None)
+    """datetime сообщения (edit_date приоритетнее, если есть). ЧИСТАЯ.
+
+    В aiogram `date` — datetime, а `edit_date` — целое число (Unix-время).
+    Колонка msg_date — TIMESTAMPTZ, и asyncpg число не принимает: с 24.12.2026
+    правка сообщения, которого ещё нет в архиве, падала с DataError и не
+    сохранялась вовсе. Поэтому число приводим к datetime в UTC здесь, на
+    границе с базой."""
+    value = getattr(message, "edit_date", None) or getattr(message, "date", None)
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return datetime.datetime.fromtimestamp(value, tz=datetime.timezone.utc)
+    return value
 
 
 # ── Подключения ──────────────────────────────────────────────────────────────
 
 async def upsert_connection(pool, connection_id: str, owner_id: int,
                             user_chat_id: int | None, can_reply: bool,
-                            is_enabled: bool, rights: dict | None) -> None:
+                            is_enabled: bool, rights: dict | None) -> bool:
+    """Записать подключение Хранилища. False — это аккаунт флота.
+
+    Infragram сам ставит бота бизнес-ботом аккаунтам флота
+    (services/account_business_bot). Их business_connection — не Хранилище
+    владельца: статус уходит в карточку аккаунта, строка подключения не
+    заводится, сообщения аккаунта под его id не архивируются, а в чат самого
+    аккаунта бот ничего не пишет. Вызывающий на False просто выходит."""
+    from services import account_business_bot as _bb
+    try:
+        fleet = await _bb.note_connection(pool, owner_id, is_enabled=bool(is_enabled),
+                                          can_reply=bool(can_reply),
+                                          connection_id=connection_id, rights=rights)
+        # Аккаунт удалили из Infragram, а бот на нём остался: его переписка —
+        # не Хранилище этой личности.
+        if not fleet and await _bb.is_fleet_identity(pool, owner_id):
+            fleet = [0]
+    except Exception:
+        # Сбой проверки не должен уронить Хранилище: пишем как раньше.
+        log.warning("vault: проверка аккаунта флота не удалась owner=%s", owner_id,
+                    exc_info=True)
+        fleet = []
+    if fleet:
+        return False
     await pool.execute(
         """INSERT INTO business_connections
                (connection_id, owner_id, user_chat_id, can_reply, is_enabled, rights, updated_at)
@@ -113,6 +146,7 @@ async def upsert_connection(pool, connection_id: str, owner_id: int,
         connection_id, owner_id, user_chat_id, bool(can_reply), bool(is_enabled),
         json.dumps(rights or {}),
     )
+    return True
 
 
 async def get_connection(pool, connection_id: str) -> dict | None:
@@ -138,6 +172,14 @@ async def recover_connection(pool, bot, connection_id: str | None) -> bool:
         if await pool.fetchval(
                 "SELECT 1 FROM business_connections WHERE connection_id=$1", connection_id):
             return False
+        # Подключение аккаунта флота (services/account_business_bot) уже
+        # известно: не спрашиваем Telegram на каждое его сообщение.
+        from services import account_business_bot as _bb
+        try:
+            if await _bb.is_fleet_connection(pool, connection_id):
+                return False
+        except Exception:
+            log.debug("vault: проверка подключения флота %s не удалась", connection_id)
         bc = await bot.get_business_connection(business_connection_id=connection_id)
         owner_id = getattr(getattr(bc, "user", None), "id", None)
         if type(owner_id) is not int or owner_id <= 0:
@@ -147,10 +189,11 @@ async def recover_connection(pool, bot, connection_id: str | None) -> bool:
         if can_reply is None:
             can_reply = getattr(bc, "can_reply", False)
         dump = getattr(rights, "model_dump", None)
-        await upsert_connection(
-            pool, connection_id, owner_id, getattr(bc, "user_chat_id", None),
-            bool(can_reply), bool(getattr(bc, "is_enabled", False)),
-            dump(exclude_none=True) if callable(dump) else {})
+        if not await upsert_connection(
+                pool, connection_id, owner_id, getattr(bc, "user_chat_id", None),
+                bool(can_reply), bool(getattr(bc, "is_enabled", False)),
+                dump(exclude_none=True) if callable(dump) else {}):
+            return False
         log.warning("vault: подключение %s восстановлено из Telegram owner=%s",
                     connection_id, owner_id)
         return True
@@ -368,13 +411,15 @@ async def deleted_incoming_rows(pool, owner_id: int, chat_id: int,
 # ── Настройки уведомлений «ловца» ────────────────────────────────────────────
 
 async def get_notify_prefs(pool, owner_id: int, *, connection_id: str | None = None) -> dict:
+    """Distinguish observed prefs from disconnected defaults, even with no chat ID."""
     row = await pool.fetchrow(
         "SELECT user_chat_id, notify_deleted, notify_edited FROM business_connections "
         "WHERE owner_id=$1 AND is_enabled=TRUE AND ($2::text IS NULL OR connection_id=$2) "
         "ORDER BY updated_at DESC LIMIT 1", owner_id, connection_id)
     if not row:
-        return {"user_chat_id": None, "notify_deleted": False, "notify_edited": False}
-    return {"user_chat_id": row["user_chat_id"],
+        return {"active_connection": False, "user_chat_id": None,
+                "notify_deleted": False, "notify_edited": False}
+    return {"active_connection": True, "user_chat_id": row["user_chat_id"],
             "notify_deleted": bool(row["notify_deleted"]),
             "notify_edited": bool(row["notify_edited"])}
 
@@ -670,8 +715,9 @@ async def fetch_media(pool, bot, owner_id: int, chat_id: int, msg_id: int) -> di
     except Exception as exc:
         # Файл мог протухнуть на стороне Telegram (особенно у давно удалённых
         # сообщений). Это не сбой сервера — объясняем причину, а не 500.
-        log.info("vault fetch_media owner=%s chat=%s msg=%s: %s",
-                 owner_id, chat_id, msg_id, exc)
+        from services.owner_reason import classify
+
+        log.info("vault fetch_media failed (%s)", classify(exc).code)
         return {"ok": False, "status": 410,
                 "error": "Telegram больше не отдаёт этот файл (мог быть удалён на его стороне)"}
     data = buf.read() if hasattr(buf, "read") else bytes(buf or b"")
@@ -682,10 +728,25 @@ async def fetch_media(pool, bot, owner_id: int, chat_id: int, msg_id: int) -> di
 
 # ── Ответ из хранилища (от имени пользователя) ───────────────────────────────
 
+def reply_unknown() -> dict:
+    return {"ok": False, "status": 409, "code": "reply_unknown",
+            "error": "Отправка не подтверждена. Проверьте диалог и не повторяйте ответ вслепую."}
+
+
+def reply_receipt(result) -> dict:
+    """Consumers may only report a positive, typed provider receipt as sent."""
+    if not isinstance(result, dict) or type(result.get("ok")) is not bool:
+        return reply_unknown()
+    if result["ok"] and (type(result.get("message_id")) is not int
+                         or not 0 < result["message_id"] <= 2**63 - 1):
+        return reply_unknown()
+    return result
+
+
 async def send_reply(pool, bot, owner_id: int, chat_id: int, text: str) -> dict:
     """Отправить сообщение собеседнику ОТ ИМЕНИ пользователя через business-
     соединение (нужно право can_reply). Возвращает {ok, error?}."""
-    text = (text or "").strip()
+    text = text.strip() if isinstance(text, str) else ""
     if not text:
         return {"ok": False, "error": "Пустое сообщение"}
     # The vault dialog is keyed by owner+peer, not by the most recently
@@ -694,19 +755,26 @@ async def send_reply(pool, bot, owner_id: int, chat_id: int, text: str) -> dict:
     # current peer-level permission at delivery; never retry on another link.
     if type(chat_id) is not int or not 0 < chat_id <= 2**63 - 1:
         return {"ok": False, "error": "Не удалось подтвердить личный диалог для ответа."}
-    links = await pool.fetch(
-        """SELECT c.connection_id, c.can_reply
-           FROM business_connections c
-           WHERE c.owner_id=$1 AND c.is_enabled=TRUE
-             AND EXISTS (
-                 SELECT 1 FROM vault_messages m
-                 WHERE m.owner_id=c.owner_id AND m.chat_id=$2
-                   AND m.connection_id=c.connection_id
-                   AND m.direction='in' AND m.peer_user_id=$2
-             )
-           ORDER BY c.connection_id LIMIT 2""",
-        owner_id, chat_id,
-    )
+    from services.owner_reason import classify
+
+    try:
+        links = await pool.fetch(
+            """SELECT c.connection_id, c.can_reply
+               FROM business_connections c
+               WHERE c.owner_id=$1 AND c.is_enabled=TRUE
+                 AND EXISTS (
+                     SELECT 1 FROM vault_messages m
+                     WHERE m.owner_id=c.owner_id AND m.chat_id=$2
+                       AND m.connection_id=c.connection_id
+                       AND m.direction='in' AND m.peer_user_id=$2
+                 )
+               ORDER BY c.connection_id LIMIT 2""",
+            owner_id, chat_id,
+        )
+    except Exception as exc:
+        log.error("vault reply lookup failed (%s)", classify(exc).code)
+        return {"ok": False, "status": 503, "code": "reply_lookup_failed",
+                "error": "Не удалось проверить бизнес-подключение. Ответ не отправлялся."}
     if len(links) != 1:
         return {"ok": False, "error": "Не удалось однозначно связать диалог с действующим бизнес-подключением."}
     conn = links[0]
@@ -716,20 +784,52 @@ async def send_reply(pool, bot, owner_id: int, chat_id: int, text: str) -> dict:
         sent = await bot.send_message(chat_id, text[:4096],
                                       business_connection_id=conn["connection_id"])
     except Exception as exc:
-        log.warning("vault send_reply owner=%s chat=%s failed: %s", owner_id, chat_id, exc)
-        return {"ok": False, "error": f"Не отправлено: {str(exc)[:120]}"}
+        from aiogram.exceptions import (
+            TelegramBadRequest, TelegramForbiddenError, TelegramNotFound,
+            TelegramRetryAfter, TelegramUnauthorizedError,
+        )
+
+        # Только однозначный ответ Telegram — отказ. Обрыв транспорта может
+        # произойти после доставки; ни повтор, ни утверждение «не отправлено»
+        # здесь недопустимы. Исключение может содержать текст/ключ/идентификатор.
+        if isinstance(exc, TelegramRetryAfter):
+            result = {"ok": False, "status": 429, "code": "reply_rate_limited",
+                      "error": "Telegram отклонил отправку из-за ограничения частоты. Дождитесь разрешённого времени."}
+        elif isinstance(exc, (TelegramForbiddenError, TelegramUnauthorizedError)):
+            result = {"ok": False, "status": 403, "code": "reply_forbidden",
+                      "error": "Telegram не разрешил отправить ответ. Проверьте права подключения."}
+        elif isinstance(exc, (TelegramBadRequest, TelegramNotFound)):
+            result = {"ok": False, "status": 400, "code": "reply_rejected",
+                      "error": "Telegram отклонил ответ. Проверьте диалог и сообщение."}
+        else:
+            result = reply_unknown()
+        log.warning("vault send_reply failed (%s)", result["code"])
+        return result
+    msg_id = getattr(sent, "message_id", None)
+    reported_chat = getattr(getattr(sent, "chat", None), "id", None)
+    reported_link = getattr(sent, "business_connection_id", None)
+    if (type(msg_id) is not int or not 0 < msg_id <= 2**63 - 1
+            or type(reported_chat) is not int or reported_chat != chat_id
+            or reported_link not in (None, conn["connection_id"])):
+        log.warning("vault send_reply invalid receipt")
+        return reply_unknown()
     # Своё же исходящее тоже кладём в архив (business_message-эхо может не прийти).
     try:
-        await pool.execute(
+        stored = await pool.execute(
             """INSERT INTO vault_messages
                    (owner_id, connection_id, chat_id, msg_id, direction, text_enc, msg_date)
                VALUES ($1,$2,$3,$4,'out',$5, now())
                ON CONFLICT (owner_id, chat_id, msg_id) DO NOTHING""",
-            owner_id, conn["connection_id"], chat_id, getattr(sent, "message_id", 0),
+            owner_id, conn["connection_id"], chat_id, msg_id,
             encrypt_token(text[:4096]))
-    except Exception:
-        log.debug("vault send_reply: локальное эхо не записано")
-    return {"ok": True, "message_id": getattr(sent, "message_id", None)}
+    except Exception as exc:
+        log.warning("vault reply archive receipt unavailable (%s)", classify(exc).code)
+        return {"ok": True, "message_id": msg_id, "archive_recorded": False}
+    if stored != "INSERT 0 1":
+        # Конфликт мог быть штатным business_message-эхом, но именно эту
+        # запись мы не подтвердили. Доставленный ответ повторять нельзя.
+        return {"ok": True, "message_id": msg_id, "archive_recorded": False}
+    return {"ok": True, "message_id": msg_id}
 
 
 # ── внутреннее ────────────────────────────────────────────────────────────────

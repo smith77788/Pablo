@@ -2,10 +2,11 @@
 from __future__ import annotations
 
 import os
+
 from services import op_worker
-from tests.miniapp_source import api_function, api_source
-from tests.miniapp_source import miniapp_source
-from tests.worker_source import worker_source
+
+from tests.miniapp_source import api_function, api_source, miniapp_source
+from tests.worker_source import worker_file_of, worker_source
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -55,7 +56,7 @@ def test_forward_new_link_seeds_cursor_no_backlog_dump():
 
 def test_deploy_creates_crosspost_rule():
     ow = worker_source()
-    fn = _func_src(os.path.join(ROOT, "services", "op_worker.py"), "_exec_deploy_network")
+    fn = _func_src(os.path.join(ROOT, worker_file_of("_exec_deploy_network")), "_exec_deploy_network")
     assert 'etype == "crosspost"' in fn
     assert "INSERT INTO crosspost_links" in fn
 
@@ -64,7 +65,7 @@ def test_crosspost_run_op_and_dispatch():
     ow = worker_source()
     assert op_worker.handler_for("crosspost_run") is not None
     assert "async def _exec_crosspost_run" in ow
-    fn = _func_src(os.path.join(ROOT, "services", "op_worker.py"), "_exec_crosspost_run")
+    fn = _func_src(os.path.join(ROOT, worker_file_of("_exec_crosspost_run")), "_exec_crosspost_run")
     assert "forward_new_posts" in fn
     # Курсор двигается, и двигается ПО ХОДУ работы: одной записи в конце
     # недостаточно — перезапуск посередине пачки пересылал посты второй раз.

@@ -56,8 +56,12 @@ def _need_db():
         pytest.skip("нужен живой Postgres: задайте INFRAGRAM_TEST_DSN")
 
 
-def test_section_live_queries_run_on_real_schema():
+def test_section_live_queries_run_on_real_schema(monkeypatch):
     from bot.handlers import botmother_menu as bm
+
+    # Кампании в личку живут в мини-аппе (25.12.2026): их кнопка — дверь туда,
+    # и без адреса приложения её нет.
+    monkeypatch.setattr(bm, "_APP_URL", "https://app.example/miniapp/")
 
     async def body(pool):
         await pool.execute(
@@ -93,6 +97,7 @@ def test_section_live_queries_run_on_real_schema():
     assert "Аккаунтов пока нет" in accs[0]
     assert "1 бот · 0 каналов" in chans[0]
     assert [t for t, _ in msgs[1]] == ["📢 Рассылка идёт: 35 из 100", "⏸ «Акция» на паузе"]
+    assert "open=section:messages" in msgs[1][1][1].url
     assert "2 человека в базе" in aud[0]
     assert aud[1][0][0] == "📨 Пригласить собранных из @cryptochat: 2"
     assert aud[1][0][1].pack() == f"inv:from_run:{run_id}"

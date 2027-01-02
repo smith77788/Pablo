@@ -42,7 +42,6 @@ from services.security import (
     tg_id,
     validate_integer,
     validate_string,
-    check_sql_suspicious,
     escape_html,
     require_rest_api_auth,
 )
@@ -438,9 +437,6 @@ def add_routes(app: web.Application, pool: asyncpg.Pool, bot: Bot) -> None:
         text = validate_string(data.get("text"), max_len=4096)
         if not all([owner_id, account_id, chat_id, text]):
             return _bad("account_id, chat_id, text are required")
-        # SQL injection defense: check text for suspicious patterns
-        if check_sql_suspicious(text):
-            return _bad("Invalid characters in text")
         try:
             acc = await db.get_account_for_telethon(
                 pool, account_id, owner_id

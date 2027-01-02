@@ -100,7 +100,9 @@ def test_said_is_remembered_and_the_next_turn_sees_it(monkeypatch):
     from services import ai_gateway, persona_voice as pv
 
     async def _chat(messages, **kw):
+        assert kw["local_only"] is (not ai_gateway.DIALOG_AI_EXTERNAL)
         return ai_gateway.AiReply(text="живёт в Казани; торгует криптой")
+    monkeypatch.setattr(ai_gateway, "local_model_available", lambda: True)
     monkeypatch.setattr(ai_gateway, "chat", _chat)
     monkeypatch.setattr(pv, "MEMORY_KEEP", 3)
 

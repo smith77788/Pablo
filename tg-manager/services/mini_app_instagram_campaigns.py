@@ -43,9 +43,29 @@ async def campaign_report(pool, owner_id, op_id):
     campaign["allowed_actions"] = campaign_actions(campaign["status"], campaign["pause_requested"])
     campaign["counts"] = counts
     campaign["remaining"] = max(0, int(campaign["total_items"] or 0) - sum(counts.values()))
-    targets = [{"thread_id": int(row["target"].split(":", 1)[1]),
-                "status": _outcome(row["status"], row["message"]),
-                "message": row["message"] or "", "created_at": row["created_at"]} for row in rows]
+    # Отчёт называл получателя ОДНИМ ВНУТРЕННИМ НОМЕРОМ («Контакт #412»), и в
+    # выгрузке стоял тот же номер в колонке «Диалог». По такому отчёту нельзя
+    # ответить на главный вопрос — кому ушло, а кому нет: имя и ник лежат рядом,
+    # в instagram_threads, и просто не запрашивались. Берём их одним запросом по
+    # списку целей (не по одной на строку) и строго со скоупом владельца.
+    thread_ids = [int(row["target"].split(":", 1)[1]) for row in rows]
+    names = {}
+    if thread_ids:
+        for row in await pool.fetch(
+                "SELECT id, peer_name, peer_username FROM instagram_threads "
+                "WHERE owner_id=$1 AND id = ANY($2::bigint[])", owner_id, thread_ids):
+            names[int(row["id"])] = {"peer_name": row["peer_name"] or "",
+                                     "peer_username": row["peer_username"] or ""}
+    targets = []
+    for row in rows:
+        tid = int(row["target"].split(":", 1)[1])
+        who = names.get(tid, {"peer_name": "", "peer_username": ""})
+        targets.append({"thread_id": tid,
+                        "status": _outcome(row["status"], row["message"]),
+                        "message": row["message"] or "", "created_at": row["created_at"],
+                        "peer_name": who["peer_name"], "peer_username": who["peer_username"],
+                        "peer_label": who["peer_name"] or (("@" + who["peer_username"])
+                                                           if who["peer_username"] else "")})
     return {"campaign": campaign, "counts": counts, "targets": targets}
 
 
@@ -87,11 +107,12 @@ def report_csv(report):
 
     out = io.StringIO()
     writer = safe_csv_writer(out)
-    writer.writerow(["Диалог", "Результат", "Причина", "Время"])
+    writer.writerow(["Получатель", "Ник", "Диалог", "Результат", "Причина", "Время"])
     labels = {"sent": "Отправлено", "failed": "Ошибка", "skipped": "Пропущено",
               "uncertain": "Доставка не подтверждена"}
     for row in report["targets"]:
-        writer.writerow([row["thread_id"], labels[row["status"]], cell(row["message"]), row["created_at"]])
+        writer.writerow([cell(row.get("peer_name")), cell(row.get("peer_username")), row["thread_id"],
+                         labels[row["status"]], cell(row["message"]), row["created_at"]])
     return "\ufeff" + out.getvalue()
 
 

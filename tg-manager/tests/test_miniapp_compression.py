@@ -336,7 +336,14 @@ async def test_full_page_and_all_screens_fit_existing_wire_budget(client):
         else:
             expected = _served(os.path.join(ROOT, "mini_app", path.removeprefix("/miniapp/")))
         full_html = path.startswith("/miniapp?")
-        assert wire == miniapp_gzip.compress(expected, static_js=not full_html, full_html=full_html), path
+        native = miniapp_gzip.compress(expected, static_js=not full_html, full_html=full_html)
+        if full_html:
+            chosen = miniapp_gzip.full_page(os.path.join(ROOT, "mini_app"), expected, stamped=True)
+        else:
+            chosen = miniapp_gzip.static_asset(
+                os.path.join(ROOT, "mini_app", path.removeprefix("/miniapp/")), expected)
+        assert wire == chosen and gzip.decompress(wire) == expected, path
+        assert len(wire) <= len(native), path
         total += len(wire)
         sizes["index.html" if full_html else path.removeprefix("/miniapp/")] = len(wire)
     # Бюджет по слоям (решение владельца 16.12.2026): прежний один потолок на

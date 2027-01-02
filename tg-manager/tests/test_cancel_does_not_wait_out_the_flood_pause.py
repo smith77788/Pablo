@@ -25,6 +25,8 @@ import os
 
 import pytest
 
+from tests.worker_source import worker_source
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC = os.path.join(ROOT, "services", "op_worker.py")
 
@@ -95,8 +97,7 @@ def test_the_cancel_is_noticed_without_hammering_the_database(ow):
 
 def _pause_calls() -> list[tuple[int, set[str]]]:
     """Все вызовы bounded_flood_sleep: строка и переданные имена аргументов."""
-    with open(SRC, encoding="utf-8") as fh:
-        tree = ast.parse(fh.read())
+    tree = ast.parse(worker_source())  # ядро и драйверы (R7)
     out = []
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
@@ -124,8 +125,7 @@ def test_every_flood_pause_can_be_cancelled():
 
 def test_the_one_dangerous_caller_checks_cancellation_itself():
     """У gp_bot после паузы идёт ПОВТОР создания бота — там нужна проверка."""
-    with open(SRC, encoding="utf-8") as fh:
-        src = fh.read()
+    src = worker_source()  # ядро и драйверы (R7)
     at = src.index('bounded_flood_sleep(wait_s, "gp_bot"')
     after = src[at:at + 2000]
     assert "_is_cancelled" in after, (

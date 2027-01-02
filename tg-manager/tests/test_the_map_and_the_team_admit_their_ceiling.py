@@ -99,6 +99,12 @@ def test_the_autoposts_list_is_paged():
 
     cm = (ROOT / "mini_app" / "screens" / "channel_manage.js").read_text(
         encoding="utf-8")
-    assert "/api/miniapp/channels/autoposts?limit=200" in cm
+    # Экран больше не просит «побольше одной страницей»: потолок ручки 500, и
+    # за ним цепочки владельцу не видно вовсе. Он ДОЛИСТЫВАЕТ смещением, то
+    # есть потолок перестал быть стеной (14.12.2026).
+    assert "/api/miniapp/channels/autoposts?limit=100&offset=" in cm
+    assert "got.length" in cm, (
+        "смещение берётся не из накопленных строк — долистывание вернёт "
+        "ту же страницу")
     assert "Показано ${num(rows.length)} из ${num(total)}" in cm, (
         "обрезанный автопостинг снова показывается как весь")

@@ -76,7 +76,7 @@ async def test_worker_draft_claim_matches_reviewed_operation(monkeypatch, migrat
             assert "message_id" not in result
             expected = "не выполнялась" if source in {"withdrawn", "missing"} else "не подтверждён"
             assert expected in result["summary"]
-            assert calls == ([("sendMessage", -731)] if source == "unconfirmed-replay" else [])
+            assert calls == ([("sendRichMessage", -731)] if source == "unconfirmed-replay" else [])
             assert await pool.fetchrow("SELECT status,published_at,tg_message_id,op_id FROM cb_ai_drafts WHERE id=$1", did) == prior
             return
         if source == "simultaneous":
@@ -87,7 +87,7 @@ async def test_worker_draft_claim_matches_reviewed_operation(monkeypatch, migrat
             )
             assert refused["status"] == "partial" and refused["ok"] == 0
             assert accepted.get("message_id") == 701
-            assert calls == [("sendMessage", -731)]
+            assert calls == [("sendRichMessage", -731)]
             return
         if source != "legacy-unlinked":
             older = {**params, "id": f"000{did}", "community_id": f"000{cid}"} if source == "legacy-alias" else params
@@ -109,5 +109,5 @@ async def test_worker_draft_claim_matches_reviewed_operation(monkeypatch, migrat
         if source in {"different-op", "legacy-alias"}:
             prior_for_other = await op_worker._exec_community_publish(pool, None, wrong, owner, params)
             assert prior_for_other["status"] == "partial" and "message_id" not in prior_for_other
-        assert calls == [("sendMessage", -731)]
+        assert calls == [("sendRichMessage", -731)]
         assert await pool.fetchval("SELECT tg_message_id FROM cb_ai_drafts WHERE id=$1", did) == 701

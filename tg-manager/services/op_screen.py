@@ -26,11 +26,18 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any
 
+from services import account_status  # словарь статусов: без зависимостей
+
 LIVE = ("running", "pausing", "waiting", "paused", "stopping", "needs_review")
 TERMINAL = ("done", "partial", "failed", "stopped")
-_BAD_ACC = {"banned": "заблокирован", "spamblock": "спам-блок",
-            "deactivated": "удалён", "session_expired": "сессия истекла",
-            "frozen": "заморожен", "deleted": "удалён"}
+# Какие статусы считаем негодными для работы и как они читаются владельцу —
+# и то, и другое из единственного словаря (services/account_status.py). Свой
+# набор слов здесь говорил «заблокирован», «удалён», «сессия истекла» вместо
+# «забанен», «аккаунт удалён», «сессия отозвана»: один и тот же аккаунт
+# читался по-разному на соседних экранах. А свой НАБОР статусов означал бы,
+# что седьмой статус словаря тихо станет рабочим.
+_BAD_ACC = {code: account_status.ru_label(code)
+            for code in sorted(account_status.DEAD_STATUSES)}
 
 
 def _int(v: Any) -> int:
@@ -140,7 +147,15 @@ def stop_confirm(d: dict) -> dict | None:
 
 # ── История ──────────────────────────────────────────────────────────────────
 
-def history(d: dict, now: datetime) -> list[dict]:
+def _until(at: datetime, zone) -> str:
+    """Время отсрочки в поясе владельца (services/owner_time); без пояса — UTC с пометкой."""
+    if zone is None:
+        return at.strftime("%d.%m %H:%M") + " UTC"
+    from services.owner_time import fmt_local
+    return fmt_local(at, zone, year=False)
+
+
+def history(d: dict, now: datetime, zone=None) -> list[dict]:
     ev: list[dict] = []
 
     def add(at, kind, text, actor=None, target=None):
@@ -156,7 +171,7 @@ def history(d: dict, now: datetime) -> list[dict]:
         reason = str(d.get("error_msg") or "")
         add(d.get("created_at"), "deferred",
             ("Система отложила действие: пауза Telegram" if _is_flood(reason)
-             else "Запуск запланирован") + f" до {sch.strftime('%d.%m %H:%M')} UTC",
+             else "Запуск запланирован") + f" до {_until(sch, zone)}",
             "система")
     add(d.get("started_at"), "started", "Исполнитель взял операцию в работу", "система")
     for f in (d.get("accounts_impact") or [])[:10]:
@@ -357,6 +372,62 @@ def outcome(d: dict, *, executor_result: object = None) -> dict | None:
     return {"title": "Что получилось?", "lines": lines, "next": nxt}
 
 
+# ── Сравнение с прошлым прогоном (ТЗ 05 «Replay: compare with previous run») ──
+
+def _secs(a: Any, b: Any) -> int | None:
+    x, y = _dt(a), _dt(b)
+    return int((y - x).total_seconds()) if x and y and y >= x else None
+
+
+def _dur(sec: int) -> str:
+    if sec < 90:
+        return f"{sec} с"
+    if sec < 5400:
+        return f"{round(sec / 60)} мин"
+    return f"{sec / 3600:.1f} ч".replace(".", ",")
+
+
+def compare_prev(d: dict, prev: dict | None, zone=None) -> list[str]:
+    """Строки «Сравнение с прошлым прогоном» для итога операции.
+
+    prev — прошлый завершённый прогон той же работы владельца: предок по
+    повтору/копии, иначе прошлая операция того же типа и названия
+    (выборка — services/mini_app_operations). Только факты из очереди:
+    сделано из скольких, ошибок, длительность. Без prev — пусто.
+    """
+    if not isinstance(prev, dict) or not prev.get("id"):
+        return []
+    when = _dt(prev.get("finished_at") or prev.get("created_at"))
+    head = f"Прошлый прогон — операция №{_int(prev.get('id'))}"
+    if when:
+        head += " от " + _until(when, zone)
+    p_tot, p_done, p_err = _int(prev.get("total_items")), _int(prev.get("done_items")), _int(prev.get("err_cnt"))
+    s = _states(d)
+    tot = _total(d)
+    done = s.get("done", 0) if s else _int(d.get("done_items"))
+    err = s.get("failed", 0) if s else _int(d.get("err_cnt"))
+    out = [head + f": выполнено {p_done} из {p_tot}, ошибок {p_err}."]
+    diff = []
+    if tot and p_tot:
+        r, pr = done / tot, p_done / p_tot
+        if abs(r - pr) >= 0.005:
+            diff.append(f"доля выполненного {'выше' if r > pr else 'ниже'} "
+                        f"на {abs(round((r - pr) * 100))} п.п.")
+    if err != p_err:
+        diff.append(f"ошибок {'меньше' if err < p_err else 'больше'} на {abs(err - p_err)}")
+    a, b = _secs(d.get("started_at"), d.get("finished_at")), _secs(prev.get("started_at"), prev.get("finished_at"))
+    if a is not None and b is not None and b > 0 and abs(a - b) >= max(60, b // 10):
+        diff.append(f"шло {_dur(a)} против {_dur(b)}")
+    out.append(("Сейчас: " + ", ".join(diff) + ".") if diff else "Сейчас: так же, как в прошлый раз.")
+    return out
+
+
+def _with_prev(out: dict | None, d: dict, prev: dict | None, zone) -> dict | None:
+    if out is not None:
+        out["lines"] = list(out.get("lines") or []) + compare_prev(d, prev, zone)
+    return out
+
+
 # ── Параметры: что и когда можно менять ──────────────────────────────────────
 
 def params_policy(d: dict) -> str:
@@ -374,15 +445,15 @@ def params_policy(d: dict) -> str:
 
 
 def extras(d: dict, params: dict | None = None, now: datetime | None = None, *,
-           executor_result: object = None) -> dict:
+           executor_result: object = None, zone=None, prev: dict | None = None) -> dict:
     now = now or datetime.now(timezone.utc)
     params = params if isinstance(params, dict) else {}
     return {
         "header": header(d, params),
         "admission": admission(d),
         "stop_confirm": stop_confirm(d),
-        "history": history(d, now),
+        "history": history(d, now, zone),
         "guard": guard(d, now),
-        "outcome": outcome(d, executor_result=executor_result),
+        "outcome": _with_prev(outcome(d, executor_result=executor_result), d, prev, zone),
         "params_policy": params_policy(d),
     }

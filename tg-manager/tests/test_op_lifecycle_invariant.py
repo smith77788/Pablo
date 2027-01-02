@@ -11,6 +11,8 @@ import ast
 import os
 import re
 
+from tests.worker_source import top_level_end, worker_source
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
@@ -28,8 +30,8 @@ def _function(source, name):
 
 
 def test_run_op_task_releases_on_crash():
-    ow = _read("services/op_worker.py")
-    body = ow[ow.index("async def _run_op_task"):ow.index("async def _exec_bulk_bot_edit")]
+    ow = worker_source()
+    body = ow[ow.index("async def _run_op_task"):top_level_end(ow, "_run_op_task")]
     # except-ветка закрывает операцию терминальным статусом. Он пишется
     # ПАРАМЕТРОМ, а не литералом: операция, успевшая взять часть целей,
     # называется 'partial' (см. services/op_status.classify_final), и сверка по
@@ -47,7 +49,7 @@ def test_run_op_task_releases_on_crash():
 
 
 def test_release_operation_accounts_resets_flag():
-    ow = _read("services/op_worker.py")
+    ow = worker_source()
     release = _function(ow, "release_operation_accounts")
     assert "_operation_account_locks.pop(op_id" in release
     assert "_discard_confirmed_holder_locked(" in release
@@ -63,7 +65,7 @@ def test_release_operation_accounts_resets_flag():
 def test_claim_registers_accounts_per_op():
     """Аккаунты, взятые исполнителем, регистрируются под op_id — иначе finally
     их не освободит."""
-    ow = _read("services/op_worker.py")
+    ow = worker_source()
     batch = _function(ow, "_claim_available_accounts")
     calls = {
         node.func.id for node in ast.walk(ast.parse(batch))
@@ -85,7 +87,7 @@ def test_stale_reset_on_startup_exists():
     но НЕ живые аренды другой реплики — иначе рестарт одного контейнера снимал бы
     защиту с сессий, которые прямо сейчас держит другой (AUTH_KEY_DUPLICATED).
     """
-    ow = _read("services/op_worker.py")
+    ow = worker_source()
     i = ow.index("async def reset_stale_in_operation")
     seg = ow[i:i + 1600]
     assert "in_operation   = FALSE" in seg

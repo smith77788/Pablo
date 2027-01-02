@@ -7,8 +7,11 @@
 from __future__ import annotations
 
 import asyncio
-import asyncpg
 import random
+
+import asyncpg
+
+from services import outcome_codes as _outcomes
 
 
 async def _exec_compliance_scan(
@@ -60,9 +63,9 @@ async def _exec_compliance_scan(
                 err_count += 1
                 await _w._journal_write(
                     pool,
-                    "INSERT INTO operation_log(op_id, step_num, target, status, message) "
-                    "VALUES($1,$2,$3,'error',$4)", op_id, idx, ref,
-                    (dossier.get("error") or "")[:200],
+                    "INSERT INTO operation_log(op_id, step_num, target, status, message, outcome) "
+                    "VALUES($1,$2,$3,'error',$4,$5)", op_id, idx, ref,
+                    (_jm := (dossier.get("error") or "")[:200]), _outcomes.classify_message(_jm),
                     log_ctx=f" op={op_id}", where="compliance_scan")
             elif dossier.get("verdict") == "prohibited":
                 flagged += 1
@@ -72,18 +75,19 @@ async def _exec_compliance_scan(
                 flagged_lines.append(f"🚫 {dossier.get('resource', ref)} — {cats}")
                 await _w._journal_write(
                     pool,
-                    "INSERT INTO operation_log(op_id, step_num, target, status, message) "
-                    "VALUES($1,$2,$3,'flagged',$4)", op_id, idx,
+                    "INSERT INTO operation_log(op_id, step_num, target, status, message, outcome) "
+                    "VALUES($1,$2,$3,'flagged',$4,$5)", op_id, idx,
                     dossier.get("resource", ref), (f"[{cats}] {evidence}")[:200],
+                    _outcomes.OK,
                     log_ctx=f" op={op_id}", where="compliance_scan")
             else:
                 clean_count += 1
                 await _w._journal_write(
                     pool,
-                    "INSERT INTO operation_log(op_id, step_num, target, status, message) "
-                    "VALUES($1,$2,$3,'ok',$4)", op_id, idx,
+                    "INSERT INTO operation_log(op_id, step_num, target, status, message, outcome) "
+                    "VALUES($1,$2,$3,'ok',$4,$5)", op_id, idx,
                     dossier.get("resource", ref),
-                    f"чисто ({dossier.get('scanned',0)} текстов)",
+                    f"чисто ({dossier.get('scanned',0)} текстов)", _outcomes.OK,
                     log_ctx=f" op={op_id}", where="compliance_scan")
         except Exception as exc:
             err_count += 1
@@ -104,6 +108,53 @@ async def _exec_compliance_scan(
     return {"status": "done", "ok": flagged + clean_count,
             "flagged": flagged, "clean": clean_count,
             "failed": err_count, "summary": head}
+
+
+def parse_journal_row(result: dict, kind: str) -> "tuple[str, str]":
+    """Строка журнала разбора: (статус, текст) по итогу разбора источника.
+
+    Цель разбора — один источник, поэтому и строка одна: что нашли и сколько
+    новых. Обрыв с частью базы — 'partial' (на экране «проверить»), остановка
+    без результата — 'skip', пустой открытый источник — успех с нулём.
+    """
+    found = int(result.get("total_found", 0) or 0)
+    saved = int(result.get("total_saved", 0) or 0)
+    note = str(result.get("note") or "").strip()
+    line = f"{kind}: найдено {found}, новых {saved}" if found else f"{kind}: найдено 0"
+    status = result.get("status", "done")
+    if status == "error":
+        return "error", (result.get("error") or "причина неизвестна")
+    if status == "cancelled":
+        return ("partial", f"остановлен: {line}") if found else ("skip", "остановлен до результата")
+    if result.get("partial"):
+        return "partial", f"оборван: {line}" + (f". {note}" if note else "")
+    if not found:
+        return "ok", "источник открыт, людей не нашлось"
+    return "ok", line
+
+
+async def _journal_parse(pool, op_id: int, source_ref: str, result: dict, kind: str) -> None:
+    """Одна строка журнала на источник разбора (вкладки «Цели» и «Исполнители»)."""
+    status, message = parse_journal_row(result, kind)
+    acc_id = result.get("account_id")
+    if status == "error":
+        await _w._journal_error(pool, op_id, 1, source_ref, message,
+                                where="parse_audience", acc_id=acc_id)
+    elif status == "ok":
+        await _w._journal_done(pool, op_id, 1, source_ref, message, acc_id=acc_id)
+    else:
+        await _w._journal_write(
+            pool,
+            "INSERT INTO operation_log(op_id, step_num, target, status, message, acc_id, outcome) "
+            "VALUES($1,1,$2,$3,$4,$5,$6)",
+            int(op_id), source_ref, status, message,
+            (int(acc_id) if acc_id else None),
+            # Остановил владелец — «выключено»; обрыв — по тексту причины
+            # (FloodWait и т.п.), иначе «исход неизвестен».
+            (_outcomes.DISABLED if status == "skip"
+             else (_outcomes.classify_message(message) or _outcomes.OUTCOME_UNKNOWN)),
+            log_ctx=f"[parse_journal op={op_id}]", where="parse_audience",
+        )
 
 
 async def _exec_parse_audience(
@@ -162,6 +213,8 @@ async def _exec_parse_audience(
             result = await _parser.parse_members(pool, owner_id, source_ref, **kw)
     except Exception as exc:
         _w.log.exception("_exec_parse_audience op=%d source=%s", op_id, source_ref)
+        await _w._journal_error(pool, op_id, 1, source_ref,
+                                _parser.explain_parse_error(exc), where="parse_audience")
         return {"status": "failed",
                 "summary": f"⚠️ Разбор {src} не удался: "
                            f"{_html.escape(_parser.explain_parse_error(exc))}"}
@@ -171,6 +224,7 @@ async def _exec_parse_audience(
     status = result.get("status", "done")
     note = result.get("note") or ""
     note_line = f"\n{_html.escape(note)}" if note else ""
+    await _journal_parse(pool, op_id, source_ref, result, kind)
 
     if status == "error":
         return {
@@ -229,6 +283,9 @@ async def _exec_reg_check(
     try:
         info = await _rc.get_entity_full_info(pool, owner_id, target)
         if not info:
+            await _w._journal_error(pool, op_id, 1, target,
+                                    "нет данных: нет свободных аккаунтов или объект не найден",
+                                    where="reg_check")
             return {"status": "failed", "summary": f"⚠️ Не удалось получить данные для {target} (нет аккаунтов или объект не найден)"}
 
         await _rc.cache_result(pool, owner_id, info, info.get("name") or info.get("title"), info.get("username"))
@@ -239,16 +296,38 @@ async def _exec_reg_check(
         method = info.get("method", "id_interpolation")
 
         date_str = reg_date.strftime("%d.%m.%Y") if reg_date else "неизвестно"
+        follow_note = ""
+        followed = None
+        if params.get("follow") is True:
+            # Наблюдение, поставленное с экрана «Наблюдение» или командой
+            # /follow по незнакомому @username: номер объекта стал известен
+            # только сейчас, поэтому слежение ставит сама проверка.
+            from services import mini_app_entity_follows as _follows
+            try:
+                followed = await _follows.follow_known(
+                    pool, owner_id, int(info["entity_id"]), entity_type,
+                    params.get("follow_label"))
+                follow_note = ("\n📌 Поставлено под наблюдение: сообщим при смене имени или юзернейма"
+                               if followed else "\n👀 Уже было под наблюдением")
+            except _follows.FollowRefused as exc:
+                follow_note = f"\n⚠️ Под наблюдение не поставлено: {exc}"
+        await _w._journal_done(pool, op_id, 1, target,
+                               f"{entity_type}: дата регистрации {date_str}")
         return {
             "status": "done",
             "entity_type": entity_type,
             "name": name,
             "reg_date": reg_date.isoformat() if reg_date else None,
             "method": method,
-            "summary": f"📅 {name} ({entity_type}): дата регистрации {date_str} [метод: {method}]",
+            **({"followed": followed} if params.get("follow") is True else {}),
+            "summary": (f"📅 {name} ({entity_type}): дата регистрации {date_str} [метод: {method}]"
+                        + follow_note),
         }
     except Exception as exc:
         _w.log.exception("_exec_reg_check op=%d target=%s", op_id, target)
+        await _w._journal_error(pool, op_id, 1, target,
+                                f"проверка не прошла: {str(exc)[:200] or type(exc).__name__}",
+                                where="reg_check")
         return {"status": "failed", "summary": f"⚠️ Ошибка проверки: {exc}"}
 
 
@@ -292,12 +371,18 @@ async def _exec_entity_analysis(
         data = await _ea.analyze_telegram_object(pool, owner_id, target)
     except Exception as exc:
         _w.log.exception("_exec_entity_analysis op=%d target=%s", op_id, target_raw)
+        await _w._journal_error(pool, op_id, 1, target_raw,
+                                f"разбор не удался: {str(exc)[:200] or type(exc).__name__}",
+                                where="entity_analysis")
         return {"status": "failed",
                 "summary": f"⚠️ Не удалось разобрать объект: {exc}"}
 
     if not isinstance(data, dict) or not data.get("entity_id"):
         # Разбор без свободного доверенного аккаунта отдаёт `_partial` без id:
         # честно говорим, чего не хватает, вместо пустого отчёта.
+        await _w._journal_error(pool, op_id, 1, target_raw,
+                                "разбор не удался: нет свободного доверенного аккаунта "
+                                "или объект не публичный", where="entity_analysis")
         return {"status": "failed", "summary": (
             "⚠️ Разбор не удался: нужен свободный доверенный аккаунт, а объект "
             "должен быть публичным. Проверьте флот и адрес объекта.")}
@@ -308,7 +393,13 @@ async def _exec_entity_analysis(
     # проверку отмены. Здесь цикл был по шести форматтерам в памяти, то есть
     # находка ложная, — но прятать её записью в реестр исключений хуже, чем
     # убрать цикл из исполнителя вовсе.
-    pages = _w._entity_report_pages(_ea, data)
+    # Часы в отчёте — по поясу владельца операции, как в боте.
+    from services import owner_time as _ot
+    _tok = _ot.set_zone(await _ot.owner_zone(pool, owner_id))
+    try:
+        pages = _w._entity_report_pages(_ea, data)
+    finally:
+        _ot.reset_zone(_tok)
 
     try:
         export = _w._plain_text(_ea.format_export(data))[:8000]
@@ -323,6 +414,9 @@ async def _exec_entity_analysis(
     etype = data.get("entity_type") or "объект"
     partial = bool(data.get("_partial"))
     head = "📋 Разбор" + (" (частичный)" if partial else "")
+    await _w._journal_done(pool, op_id, 1, target_raw,
+                           f"{etype}: {name} — страниц отчёта {len(pages)}"
+                           + (", частичный" if partial else ""))
     return {
         "status": "done",
         "entity_id": data.get("entity_id"),
@@ -419,8 +513,10 @@ async def _exec_ad_intel_scan(
     try:
         result = await _ai.scan_channel_ads(pool, channel, account_id, owner_id)
         if result.get("status") == "error":
-            return {"status": "failed",
-                    "summary": f"⚠️ {result.get('error') or 'Сканирование не удалось'}"}
+            _err = str(result.get('error') or 'Сканирование не удалось')
+            await _w._journal_error(pool, op_id, 1, f"@{channel}", _err,
+                                    where="ad_intel_scan", acc_id=account_id)
+            return {"status": "failed", "summary": f"⚠️ {_err}"}
 
         ad_posts = result.get("ad_posts_found", 0)
         new_posts = result.get("new_ad_posts", 0)
@@ -431,6 +527,10 @@ async def _exec_ad_intel_scan(
                    f"качество {float(result.get('quality_score') or 0):.0f}/100")
         if flags:
             summary += f". ⚠️ {flags[0]}"
+        await _w._journal_done(
+            pool, op_id, 1, f"@{channel}",
+            f"рекламных постов {ad_posts} (новых {new_posts}), рекламодателей {advs}",
+            acc_id=account_id)
         return {
             "status": "done",
             "channel": channel,
@@ -440,8 +540,10 @@ async def _exec_ad_intel_scan(
         }
     except Exception as exc:
         _w.log.exception("_exec_ad_intel_scan op=%d channel=%s", op_id, channel)
-        return {"status": "failed",
-                "summary": f"⚠️ {_ai.channel_open_error(channel, exc)}"}
+        _err = _ai.channel_open_error(channel, exc)
+        await _w._journal_error(pool, op_id, 1, f"@{channel}", str(_err),
+                                where="ad_intel_scan", acc_id=account_id)
+        return {"status": "failed", "summary": f"⚠️ {_err}"}
 
 
 def _phone_target(phone) -> str:
@@ -520,8 +622,8 @@ async def _exec_phone_check(
 
     # Process in batches of 25 (Telegram limit)
     batch_size = 25
-    _JQ = ("INSERT INTO operation_log(op_id, step_num, target, status, message) "
-           "VALUES($1,$2,$3,$4,$5)")
+    _JQ = ("INSERT INTO operation_log(op_id, step_num, target, status, message, outcome) "
+           "VALUES($1,$2,$3,$4,$5,$6)")
     for i in range(0, total, batch_size):
         if await _w._is_cancelled(pool, op_id):
             break
@@ -578,7 +680,7 @@ async def _exec_phone_check(
                     "error", "Партию не удалось проверить — повторите позже"))
         if rows:
             await _w._journal_writemany(
-                pool, _JQ, rows,
+                pool, _JQ, [(*r, _outcomes.infer(r[3], r[4])) for r in rows],
                 log_ctx=f" op={op_id}", where="phone_check")
 
         # Прогресс считается НОМЕРАМИ, а не партиями. total_items — это число
@@ -646,8 +748,8 @@ async def _exec_osint_search(
     if found:
         await _w._journal_writemany(
             pool,
-            "INSERT INTO operation_log(op_id, step_num, target, status, message) "
-            "VALUES($1,$2,$3,'ok',$4)",
+            "INSERT INTO operation_log(op_id, step_num, target, status, message, outcome) "
+            "VALUES($1,$2,$3,'ok',$4,'ok')",
             [(op_id, i, str(a.get("url"))[:1000], _osint.log_message(a)[:300])
              for i, a in enumerate(found, 1)],
             log_ctx=f"[osint_search op={op_id}]",
@@ -710,8 +812,14 @@ async def _exec_gift_scan(
             gifts = await _gi.GiftInventoryService.scan_account_gifts(pool, account_id, owner_id)
             all_gifts.extend(gifts)
             accounts_ok += 1
+            await _w._journal_account_outcome(
+                pool, op_id, 1, dict(row), ok=True,
+                message=f"подарков найдено: {len(gifts)}")
         except Exception as exc:
             _w.log.warning("_exec_gift_scan account=%d: %s", account_id, exc)
+            await _w._journal_account_outcome(
+                pool, op_id, 1, dict(row), ok=False,
+                message=f"скан подарков не удался: {str(exc)[:200]}")
 
         await _w._safe_execute(
                 pool,"UPDATE operation_queue SET done_items=done_items+1 WHERE id=$1", op_id)

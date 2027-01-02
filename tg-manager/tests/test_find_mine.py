@@ -36,8 +36,13 @@ def test_clean_query_trims_and_caps():
 
 
 def test_every_group_is_owner_scoped_and_tiebroken():
+    # Столбец владельца у таблиц разный: у ботов это added_by, а у заказов
+    # площадки — buyer_id (owner_id в mp_orders нет вовсе, продавец видит свои
+    # заказы на другом экране). Важно одно: КАЖДАЯ группа сужена до того, кто
+    # смотрит, иначе поиск показал бы чужое.
+    _OWNER_COL = {"bots": "added_by=$1", "mp": "buyer_id=$1"}
     for key, _label, rows_sql, count_sql in fm._GROUPS:
-        owner_col = "added_by=$1" if key == "bots" else "owner_id=$1"
+        owner_col = _OWNER_COL.get(key, "owner_id=$1")
         assert owner_col in rows_sql and owner_col in count_sql, key
         assert re.search(r"ORDER BY .*\bid\b", rows_sql), key
         assert "ESCAPE" in rows_sql and "ESCAPE" in count_sql, key
@@ -185,7 +190,7 @@ def test_bot_find_searches_own_objects_and_links_into_the_app():
     assert "_find_objects(pool" in body
     assert "mini_app_find" in src and "_fm.find(pool, uid" in src
     # Кнопка ведёт прямо в объект, и мини-апп эту ссылку понимает.
-    assert "#obj:{g['key']}.{it['id']}" in src
+    assert "app_route(url, f\"obj:{g['key']}.{it['id']}\")" in src
     html = miniapp_html()
     assert "if (k==='obj' && prm) return openFoundObject(String(prm));" in html
     js = open(os.path.join(ROOT, "mini_app", "screens", "find_mine.js"), encoding="utf-8").read()
@@ -199,6 +204,6 @@ def test_found_objects_block_escapes_and_caps_buttons():
     text, buttons = _found_objects_block(groups, "https://x.example/miniapp/")
     assert "&lt;b&gt;Сделка 0&lt;/b&gt;" in text and "(ещё 2)" in text
     assert len(buttons) == 8
-    assert buttons[0][1].url == "https://x.example/miniapp/#obj:deals.0"
+    assert buttons[0][1].url == "https://x.example/miniapp/?open=obj:deals.0#obj:deals.0"
     text, buttons = _found_objects_block(groups, "")
     assert buttons == [] and "Сделка 9" in text

@@ -11,6 +11,7 @@ import pathlib
 import pytest
 
 from tests.test_executors import FakePool
+from tests.worker_source import worker_source
 
 
 @pytest.mark.asyncio
@@ -43,7 +44,7 @@ async def test_no_history_neutral():
 
 def test_prediction_wired_into_op_start():
     op = pathlib.Path(__file__).resolve().parents[1] / "services" / "op_worker.py"
-    src = op.read_text(encoding="utf-8")
+    src = worker_source()  # ядро и драйверы (R7)
     assert "predict_campaign_success" in src, "оценка успеха не подключена на старт"
     # показываем только при достаточной уверенности
     assert '("medium", "high")' in src or "('medium', 'high')" in src
@@ -51,6 +52,6 @@ def test_prediction_wired_into_op_start():
 
 def test_bulk_post_sets_last_post_at():
     op = pathlib.Path(__file__).resolve().parents[1] / "services" / "op_worker.py"
-    src = op.read_text(encoding="utf-8")
+    src = worker_source()  # ядро и драйверы (R7)
     # last_post_at проставляется минимум в двух путях публикации
     assert src.count("UPDATE managed_channels SET last_post_at=now()") >= 2

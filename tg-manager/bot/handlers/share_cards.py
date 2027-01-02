@@ -1,4 +1,5 @@
 """Public, editorial Telegram inline cards. A user chooses whether to send one."""
+from services.app_links import app_route
 import asyncio
 import logging
 import os
@@ -203,7 +204,7 @@ def _crm_app_button() -> InlineQueryResultsButton | None:
     from bot.handlers.start import _app_entry_url
     from config import MINI_APP_URL
     url = _app_entry_url(MINI_APP_URL)
-    return InlineQueryResultsButton(text="📱 Открыть CRM", web_app=WebAppInfo(url=f"{url}#obj:crm.today")) if url else None
+    return InlineQueryResultsButton(text="📱 Открыть CRM", web_app=WebAppInfo(url=app_route(url, "obj:crm.today"))) if url else None
 
 
 @router.inline_query()
@@ -225,6 +226,28 @@ async def public_share_cards(query: InlineQuery, bot: Bot, pool=None) -> None:
             text="Откройте предпросмотр заново", start_parameter=preview_start(""),
         ))
         return
+    if query.query.startswith(("g-", "p-")) and pool is not None:
+        # Живая карточка компании или товара (services/sales_group, sales_showcase): её отправляет покупатель,
+        # у которого своей CRM нет, поэтому раньше всех остальных строк.
+        from bot.handlers import sales_group_card
+        await query.answer(await sales_group_card.results(pool, query.query, me.username or BOT_USERNAME),
+                           cache_time=0, is_personal=True)
+        return
+    if pool is not None and query.query.startswith("shop-"):
+        # Пост с кнопкой магазина (services/sales_shop): уходит и в канал.
+        from bot.handlers.inline_crm import to_result
+        from services import sales_shop
+        art = await sales_shop.inline_article(pool, query.query)
+        await query.answer([to_result(art, "")] if art else [], cache_time=0, is_personal=True)
+        return
+    if pool is not None:
+        # «тихо …», «если …», «тайно» (services/sales_secret): круг запускает любой человек.
+        from bot.handlers import sales_secret
+        secret = await sales_secret.results(pool, query.from_user.id, query.query)
+        if secret is not None:
+            await query.answer(secret, cache_time=0, is_personal=True, button=None if secret else
+                               InlineQueryResultsButton(text=sales_secret.hint(query.query)[:64], start_parameter="secret"))
+            return
     explicitly_sharing = query.query.casefold().startswith("id:")
     crm_results = []
     if not explicitly_sharing and pool is not None:
@@ -237,6 +260,13 @@ async def public_share_cards(query: InlineQuery, bot: Bot, pool=None) -> None:
         except Exception as exc:
             log.warning("inline crm results unavailable: %s", type(exc).__name__)
             crm_results = []
+    if not explicitly_sharing and pool is not None and query.query.strip():
+        # Покупки из любого чата: товары продавцов сети, включивших показ в поиске.
+        from services import net_search
+        try:
+            crm_results = crm_results + await net_search.inline_results(pool, query.query)
+        except Exception as exc:
+            log.warning("inline net search unavailable: %s", type(exc).__name__)
     if not explicitly_sharing and pool is not None:
         # Операционный пульт: живой список своих операций, флота и действий
         # флотом. Не собрался (база, таймаут) — прежний ответ ниже, без пульта.

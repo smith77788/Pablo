@@ -12,11 +12,14 @@ import pathlib
 
 from services import bot_b2b as B
 
+from tests.worker_source import worker_source
+
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-OPW = (ROOT / "services" / "op_worker.py").read_text(encoding="utf-8")
+OPW = worker_source()
 # Весь API-слой: ручки ботов вынесены в services/mini_app_bots.py
 # (и ещё девять модулей mini_app_*). Одна дверь — tests/miniapp_source.
 from tests.miniapp_source import api_source, miniapp_source
+
 API = api_source()
 UI = miniapp_source()
 BUS = (ROOT / "services" / "operation_bus.py").read_text(encoding="utf-8")

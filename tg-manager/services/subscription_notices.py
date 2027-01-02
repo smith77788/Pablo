@@ -19,6 +19,7 @@ from datetime import datetime, timezone
 import asyncpg
 
 from services.logger import log_exc_swallow
+from services.owner_time import fmt_local, owner_zone
 
 log = logging.getLogger(__name__)
 
@@ -45,7 +46,14 @@ def _as_utc(dt: datetime) -> datetime:
     return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt
 
 
-def expiring_text(expires_at: datetime, now: datetime) -> str:
+def _shown(exp: datetime, zone) -> str:
+    # Время в поясе владельца (services/owner_time); без пояса — UTC с пометкой.
+    if zone is None:
+        return exp.strftime("%d.%m.%Y %H:%M") + " UTC"
+    return fmt_local(exp, zone)
+
+
+def expiring_text(expires_at: datetime, now: datetime, zone=None) -> str:
     exp = _as_utc(expires_at)
     left = exp - now
     days = left.days
@@ -56,21 +64,69 @@ def expiring_text(expires_at: datetime, now: datetime) -> str:
         when = f"через {hours} ч"
     return (
         "⏳ <b>Подписка скоро закончится</b>\n\n"
-        f"Действует до <b>{exp.strftime('%d.%m.%Y %H:%M')}</b> UTC — {when}.\n\n"
+        f"Действует до <b>{_shown(exp, zone)}</b> — {when}.\n\n"
         "После окончания встанут прогрев аккаунтов и операции, доступные по "
         "подписке. Продлите заранее — новый срок добавится к текущему."
     )
 
 
-def expired_text(expires_at: datetime) -> str:
+def expired_text(expires_at: datetime, zone=None) -> str:
     exp = _as_utc(expires_at)
     return (
         "🔒 <b>Подписка закончилась</b>\n\n"
-        f"Срок истёк {exp.strftime('%d.%m.%Y %H:%M')} UTC. Прогрев аккаунтов "
+        f"Срок истёк {_shown(exp, zone)}. Прогрев аккаунтов "
         "приостановлен, операции по подписке недоступны.\n\n"
         "Планы прогрева и настройки сохранены: после продления всё продолжится "
         "с того же места."
     )
+
+
+def _offer_lines() -> str:
+    """Цены тарифов и скидки за срок — из тех же мест, что и счёт. ЧИСТАЯ."""
+    from config import PERIOD_DISCOUNTS
+    from services import tiers
+    prices = ", ".join(f"«{tiers.name(t)}» {tiers.price_usd(t)} $" for t in tiers.TIERS)
+    disc = ", ".join(f"за {m} мес. −{p}%" for m, p in sorted(PERIOD_DISCOUNTS.items()) if p)
+    return f"Тарифы в месяц: {prices}." + (f" Оплата сразу за срок дешевле: {disc}." if disc else "")
+
+
+def trial_expiring_text(expires_at: datetime, now: datetime, zone=None) -> str:
+    """Конец ПРОБНОГО периода: человек ещё не платил, ему нужны цена и путь, а не
+    слова о прогреве аккаунтов, которого у продавца с ботом может и не быть."""
+    exp = _as_utc(expires_at)
+    left = exp - now
+    when = (f"через {left.days} дн." if left.days >= 1
+            else f"через {max(1, int(left.total_seconds() // 3600))} ч")
+    return (
+        "⏳ <b>Пробный период скоро закончится</b>\n\n"
+        f"Он действует до <b>{_shown(exp, zone)}</b> — {when}. Чтобы платные возможности "
+        "работали и дальше, выберите тариф: новый срок добавится к текущему.\n\n"
+        + _offer_lines()
+    )
+
+
+def trial_expired_text(expires_at: datetime, zone=None) -> str:
+    exp = _as_utc(expires_at)
+    return (
+        "🔒 <b>Пробный период закончился</b>\n\n"
+        f"Срок истёк {_shown(exp, zone)}. Настройки сохранены: после оплаты всё "
+        "продолжится с того же места.\n\n" + _offer_lines()
+    )
+
+
+async def _trial_users(pool) -> set[int]:
+    """Кто сейчас заканчивает именно пробный период: триал был и после него не платил."""
+    try:
+        rows = await pool.fetch(
+            "SELECT t.owner_id FROM subscription_trials t "
+            "WHERE t.expires_at > now() - make_interval(days => $1::int) "
+            "AND NOT EXISTS (SELECT 1 FROM payments p WHERE p.user_id = t.owner_id "
+            "AND p.status = 'confirmed' AND p.confirmed_at >= t.granted_at)",
+            EXPIRED_WINDOW_DAYS + REMIND_DAYS)
+        return {int(r["owner_id"]) for r in rows}
+    except Exception:
+        log_exc_swallow(log, "subscription_notices: триалы не прочитаны")
+        return set()
 
 
 async def _send_once(pool, bot, user_id: int, key: str, text: str) -> bool:
@@ -79,7 +135,11 @@ async def _send_once(pool, bot, user_id: int, key: str, text: str) -> bool:
     if not await db.notify_dedup_ok(pool, user_id, key, _DEDUP_S):
         return False
     try:
-        await bot.send_message(user_id, text, parse_mode="HTML", reply_markup=_renew_kb())
+        # Тема «Сервис» в личке, если владелец включил темы. Только личка:
+        # продление и оплата — дело владельца, не участников группы тем.
+        from services import notify_topics
+        await notify_topics.send(pool, bot, user_id, "subscription", text, parse_mode="HTML",
+                                 reply_markup=_renew_kb(), private_only=True)
         return True
     except Exception:
         # Отметку не снимаем: чаще всего бот заблокирован пользователем, и
@@ -112,19 +172,26 @@ async def run_once(pool: asyncpg.Pool, bot) -> dict:
         log_exc_swallow(log, "subscription_notices: выборка подписок не удалась")
         return sent
 
+    trials = await _trial_users(pool) if (expiring or expired) else set()
     for r in expiring:
         uid = int(r["user_id"])
         if is_platform_admin(uid):
             continue
         key = f"sub_expiring:{_as_utc(r['expires_at']).date().isoformat()}"
-        if await _send_once(pool, bot, uid, key, expiring_text(r["expires_at"], now)):
+        zone = await owner_zone(pool, uid)
+        text = (trial_expiring_text(r["expires_at"], now, zone) if uid in trials
+                else expiring_text(r["expires_at"], now, zone))
+        if await _send_once(pool, bot, uid, key, text):
             sent["expiring"] += 1
     for r in expired:
         uid = int(r["user_id"])
         if is_platform_admin(uid):
             continue
         key = f"sub_expired:{_as_utc(r['expires_at']).date().isoformat()}"
-        if await _send_once(pool, bot, uid, key, expired_text(r["expires_at"])):
+        zone = await owner_zone(pool, uid)
+        text = (trial_expired_text(r["expires_at"], zone) if uid in trials
+                else expired_text(r["expires_at"], zone))
+        if await _send_once(pool, bot, uid, key, text):
             sent["expired"] += 1
     if sent["expiring"] or sent["expired"]:
         log.info("subscription_notices: %s", sent)

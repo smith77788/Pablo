@@ -26,15 +26,17 @@ def test_backend_endpoint_and_route_registered():
     assert 'app.router.add_get("/api/miniapp/dashboard/visual", dashboard_visual)' in api
 
 
-def test_backend_scoped_and_uses_trust_score():
+def test_backend_scoped_and_uses_the_health_pulse():
     # Границы ручки знает только парсер. Срез «до комментария `# ── Bots`»
     # оборвался, едва тот комментарий переименовали в соседней правке, и
     # проверка упала в CI как «substring not found» — не про дашборд вовсе.
     seg = api_function("dashboard_visual")
-    # owner-скоуп (не даём чужие данные) + health по trust_score (каноничный)
+    # owner-скоуп (не даём чужие данные) + здоровье из единого пульса, а не
+    # свой расчёт по trust_score (он не видел банов из restriction_events).
     assert "_get_uid(request)" in seg and 'return _err("Unauthorized", 401)' in seg
     assert "owner_id=$1" in seg
-    assert "trust_score" in seg and "health_score" not in seg
+    assert "get_account_health_summary(pool, uid)" in seg
+    assert "trust_score" not in seg and "health_score" not in seg
     # четыре блока метрик реально запрашиваются
     for key in ("acc_by_status", "proxies", "ops7d", "health"):
         assert key in seg, f"нет метрики {key}"

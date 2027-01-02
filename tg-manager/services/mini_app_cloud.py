@@ -1,8 +1,8 @@
 """Telegram-облако — маршруты мини-аппа.
 
-Вынесено из `services/mini_app_api.py`: 7 маршрутов `/api/miniapp/cloud/*` —
-сводка по хранилищу, список файлов, загрузка, скачивание, удаление, папки и
-квота.
+Вынесено из `services/mini_app_api.py`: маршруты `/api/miniapp/cloud/*` —
+сводка по хранилищу, список файлов, загрузка, скачивание, удаление, папки,
+корзина, действия над пачкой файлов и квота.
 
 Файлы лежат в Telegram зашифрованными, ключ у владельца; этот файл только
 разбирает запрос, скоупит по владельцу и отдаёт русские ошибки. Загрузка
@@ -26,8 +26,9 @@ from aiohttp import web
 
 def setup_routes(app: web.Application, pool) -> None:
     """Зарегистрировать маршруты Telegram-облака на приложении мини-аппа."""
+    from services import owner_reason as _owner_reason
     from services.mini_app_api import (
-        _BAD_BODY, _INTERNAL_ERROR, _cloud_safe_name, _content_disposition, _err,
+        _BAD_BODY, _cloud_safe_name, _content_disposition, _err,
         _get_uid, _is_admin, _json_resp, _list_limit, _list_offset, log,
         read_upload, read_upload_text, bad_body_response,
     )
@@ -41,6 +42,16 @@ def setup_routes(app: web.Application, pool) -> None:
         `except ValueError` продолжают ловить его как раньше.
         """
         return await read_upload(part, max_bytes)
+
+    def _positive_id(value) -> int | None:
+        """Id из запроса: целое, влезающее в BIGINT, иначе None."""
+        if isinstance(value, bool) or not isinstance(value, (int, str)):
+            return None
+        try:
+            num = int(value)
+        except ValueError:
+            return None
+        return num if 0 < num < 2 ** 63 else None
 
     async def cloud_status(request: web.Request) -> web.Response:
         """Доступ + квота: сколько занято/лимит, платный ли доступ, безлимит ли."""
@@ -60,9 +71,10 @@ def setup_routes(app: web.Application, pool) -> None:
                 # файла, иначе пользователь ждёт загрузку ради отказа в конце.
                 'max_upload_bytes': tg_cloud.MAX_FILE_BYTES,
             })
-        except Exception:
+        except Exception as exc:
             log.exception("cloud_status")
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(
+                exc, fallback="Не удалось прочитать состояние облака.")
 
     async def cloud_list(request: web.Request) -> web.Response:
         """Список файлов владельца (манифест + здоровье избыточности, без содержимого)."""
@@ -81,11 +93,20 @@ def setup_routes(app: web.Application, pool) -> None:
             if not isinstance(term, str) or len(term) > 200 or "\x00" in term:
                 return _err("Неверное имя для поиска", 400)
             term = term.strip()
+        view = request.query.get("view", "all")
+        if view not in ("all", "favorites", "trash"):
+            return _err("Неизвестный раздел облака", 400)
+        folder = None
+        if "folder" in request.query:
+            folder = _positive_id(request.query["folder"])
+            if folder is None:
+                return _err("Неверная папка", 400)
         try:
             from services import tg_cloud
             lim = _list_limit(request, 200, 500)
             off = _list_offset(request)
-            files, total = await tg_cloud.manifest_page(pool, uid, limit=lim, offset=off, name_query=term)
+            files, total = await tg_cloud.manifest_page(pool, uid, limit=lim, offset=off, name_query=term,
+                                                        view=view, folder_id=folder)
             try:
                 # Диагностика копий не задерживает и не прячет список файлов.
                 async with asyncio.timeout(1.5):
@@ -102,9 +123,10 @@ def setup_routes(app: web.Application, pool) -> None:
                                'target_replicas': tg_cloud.REPLICAS,
                                'page': {'limit': lim, 'offset': off,
                                         'has_more': off + len(files) < total}})
-        except Exception:
+        except Exception as exc:
             log.exception("cloud_list")
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(
+                exc, fallback="Не удалось прочитать список файлов.")
 
     async def cloud_heal(request: web.Request) -> web.Response:
         """Восстановить избыточность файла (долить реплики на уцелевших хранителях)
@@ -121,9 +143,10 @@ def setup_routes(app: web.Application, pool) -> None:
                 return _err("файл не найден", 404)
             res = await tg_cloud.heal_file(pool, uid, fid)
             return _json_resp(res)
-        except Exception:
+        except Exception as exc:
             log.exception("cloud_heal")
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(
+                exc, fallback="Не удалось починить хранилище.")
 
     async def cloud_upload(request: web.Request) -> web.Response:
         """Загрузить файл в облако.
@@ -156,11 +179,13 @@ def setup_routes(app: web.Application, pool) -> None:
             import base64 as _b64
             ctype = (request.headers.get('Content-Type') or '').lower()
             if ctype.startswith('multipart/'):
-                name, blob, got_part = '', b'', False
+                name, blob, got_part, folder = '', b'', False, None
                 reader = await request.multipart()
                 async for part in reader:
                     if part.name == 'name':
                         name = (await read_upload_text(part) or '').strip()
+                    elif part.name == 'folder_id':
+                        folder = _positive_id((await read_upload_text(part) or '').strip())
                     elif part.name in ('file', 'data'):
                         got_part = True
                         if not name:
@@ -183,7 +208,7 @@ def setup_routes(app: web.Application, pool) -> None:
                             e, web.HTTPRequestEntityTooLarge) or "body size" in str(e).lower():
                         return _err(too_big, 413)
                     return _err("не удалось разобрать запрос", 400)
-                name = (d.get('name') or '').strip()
+                name, folder = (d.get('name') or '').strip(), None
                 raw = d.get('data_b64') or ''
                 try:
                     # validate=True: без него base64 молча выбрасывает всё, что не
@@ -196,7 +221,17 @@ def setup_routes(app: web.Application, pool) -> None:
                 return _err("файл пустой", 400)
             if len(blob) > tg_cloud.MAX_FILE_BYTES:
                 return _err(too_big, 413)
+            from services import tg_cloud_organizer as organizer
+            same = await organizer.reuse_existing(pool, uid, blob)
+            if same:
+                return _json_resp({'file': same, 'duplicate': True})
             f = await tg_cloud.store_file(pool, uid, _cloud_safe_name(name), blob)
+            if folder is not None:
+                try:
+                    await organizer.apply_action(pool, uid, "move", [int(f['id'])], folder_id=folder)
+                except organizer.OrganizerError:
+                    # Папку удалили, пока файл грузился. Файл сохранён, он без папки.
+                    log.info("cloud_upload: папки уже нет, файл остался без папки")
             return _json_resp({'file': f})
         except tg_cloud.AccessDenied as e:
             return _err(str(e) or "нет доступа к облаку — требуется подписка", 403)
@@ -211,7 +246,7 @@ def setup_routes(app: web.Application, pool) -> None:
             if _bad is not None:
                 return _bad
             log.exception("cloud_upload")
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(exc, fallback="Файл не загружен.")
 
     async def cloud_download(request: web.Request) -> web.Response:
         """Скачать файл: собираем куски, расшифровываем, отдаём как поток байт."""
@@ -244,9 +279,10 @@ def setup_routes(app: web.Application, pool) -> None:
                 })
         except FileNotFoundError:
             return _err("файл не найден", 404)
-        except Exception:
+        except Exception as exc:
             log.exception("cloud_download")
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(
+                exc, fallback="Файл не скачан.")
 
     async def cloud_delete(request: web.Request) -> web.Response:
         uid = _get_uid(request)
@@ -259,9 +295,84 @@ def setup_routes(app: web.Application, pool) -> None:
             from services import tg_cloud
             ok = await tg_cloud.delete_file(pool, uid, fid)
             return _json_resp({'deleted': bool(ok)})
-        except Exception:
+        except Exception as exc:
             log.exception("cloud_delete")
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(
+                exc, fallback="Файл не удалён.")
+
+    async def _organize(request: web.Request, work) -> web.Response:
+        """Общая рамка ручек порядка: вход, разбор тела, русский отказ."""
+        uid = _get_uid(request)
+        if not uid: return _err("Unauthorized", 401)
+        from services import tg_cloud_organizer as organizer
+        body: dict = {}
+        if request.method == "POST":
+            try:
+                body = await request.json()
+            except (ValueError, web.HTTPBadRequest):
+                return _err(_BAD_BODY, 400)
+            if not isinstance(body, dict):
+                return _err(_BAD_BODY, 400)
+        folder_id = None
+        if "folder_id" in request.match_info:
+            folder_id = _positive_id(request.match_info["folder_id"])
+            if folder_id is None:
+                return _err("Неверная папка", 400)
+        try:
+            return _json_resp(await work(organizer, uid, body, folder_id))
+        except organizer.OrganizerError as e:
+            return _err(str(e), e.status)
+        except Exception as exc:
+            log.exception("cloud organizer")
+            return _owner_reason.response(
+                exc, fallback="Действие с папками и файлами облака не выполнено.")
+
+    async def cloud_folders(request: web.Request) -> web.Response:
+        """Папки со счётчиками, избранное и корзина."""
+        async def work(org, uid, _body, _folder):
+            return await org.overview(pool, uid)
+        return await _organize(request, work)
+
+    async def cloud_folder_create(request: web.Request) -> web.Response:
+        async def work(org, uid, body, _folder):
+            return {'folder': await org.create_folder(pool, uid, body.get('name'))}
+        return await _organize(request, work)
+
+    async def cloud_folder_rename(request: web.Request) -> web.Response:
+        async def work(org, uid, body, folder):
+            return {'folder': await org.rename_folder(pool, uid, folder, body.get('name'))}
+        return await _organize(request, work)
+
+    async def cloud_folder_delete(request: web.Request) -> web.Response:
+        """Удалить папку; файлы остаются в облаке без папки."""
+        async def work(org, uid, _body, folder):
+            await org.delete_folder(pool, uid, folder)
+            return {'deleted': True}
+        return await _organize(request, work)
+
+    async def cloud_files_action(request: web.Request) -> web.Response:
+        """Действие над пачкой: в корзину, вернуть, в папку, избранное, имя, очистка."""
+        async def work(org, uid, body, _folder):
+            action = body.get('action')
+            if action == 'empty_trash':
+                return await org.empty_trash(pool, uid)
+            raw = body.get('ids')
+            ids = [_positive_id(x) for x in raw] if isinstance(raw, list) else []
+            if not ids or None in ids:
+                raise org.OrganizerError("Не выбраны файлы")
+            if action == 'rename':
+                if len(ids) != 1:
+                    raise org.OrganizerError("Переименовать можно один файл за раз")
+                return {'changed': 1,
+                        'file': await org.rename_file(pool, uid, ids[0], body.get('name'))}
+            target = body.get('folder_id')
+            if target is not None:
+                target = _positive_id(target)
+                if target is None:
+                    raise org.OrganizerError("Неверная папка")
+            return {'changed': await org.apply_action(
+                pool, uid, str(action or ''), sorted(set(ids)), folder_id=target)}
+        return await _organize(request, work)
 
     async def cloud_set_paid(request: web.Request) -> web.Response:
         """Выдать/снять платный доступ к облаку другому пользователю. Только
@@ -280,13 +391,19 @@ def setup_routes(app: web.Application, pool) -> None:
             q = await tg_cloud.set_paid(pool, target, bool(d.get('paid', True)),
                                         limit_bytes=(int(lim) if lim else None))
             return _json_resp({'quota': q})
-        except Exception:
+        except Exception as exc:
             log.exception("cloud_set_paid")
-            return _err(_INTERNAL_ERROR, 500)
+            return _owner_reason.response(
+                exc, fallback="Не удалось изменить тариф.")
 
     app.router.add_get("/api/miniapp/cloud/status", cloud_status)
     app.router.add_get("/api/miniapp/cloud/files", cloud_list)
     app.router.add_post("/api/miniapp/cloud/files", cloud_list)
+    app.router.add_post("/api/miniapp/cloud/files/action", cloud_files_action)
+    app.router.add_get("/api/miniapp/cloud/folders", cloud_folders)
+    app.router.add_post("/api/miniapp/cloud/folders", cloud_folder_create)
+    app.router.add_post("/api/miniapp/cloud/folders/{folder_id}", cloud_folder_rename)
+    app.router.add_post("/api/miniapp/cloud/folders/{folder_id}/delete", cloud_folder_delete)
     app.router.add_post("/api/miniapp/cloud/upload", cloud_upload)
     app.router.add_get("/api/miniapp/cloud/file/{file_id}/download", cloud_download)
     app.router.add_post("/api/miniapp/cloud/file/{file_id}/delete", cloud_delete)

@@ -134,6 +134,9 @@ def pool():
         pytest.skip(f"Postgres недоступен: {str(exc)[:120]}")
     yield p
     _run(p.execute("DELETE FROM tg_accounts WHERE owner_id=$1", OWNER))
+    # Новый аккаунт ставит в очередь подключение бизнес-бота; строка «pending»
+    # пережила бы тест, и сценарий воркера дальше по набору забрал бы её.
+    _run(p.execute("DELETE FROM operation_queue WHERE owner_id=$1", OWNER))
     _run(p.close())
 
 

@@ -359,9 +359,9 @@ def build_suggestions(snap: dict, dismissed=(), snoozed=None, now: float | None 
             {"kind": "retention"})
 
     if fleet.get("dead", 0) > 0:
-        add("dead", "opportunity", f"{fleet['dead']} мёртвых аккаунтов",
-            "Невоскрешаемые (бан/деактивация/сессия) — удалите, чтобы не искажали "
-            "планирование ёмкости.", {"kind": "purge_dead"})
+        add("dead", "opportunity", f"Проверьте аккаунты: {fleet['dead']}",
+            "Проверьте причину статуса у каждого аккаунта. Отозванная сессия может "
+            "требовать повторного входа, а не удаления.", {"kind": "purge_dead"})
 
     if not goal:
         add("set_goal", "info", "Задайте цель кампании",

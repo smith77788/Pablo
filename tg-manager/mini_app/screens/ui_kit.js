@@ -52,7 +52,12 @@ const UI = (() => {
   }
   // value === null → «нет данных»: ноль и отсутствие данных — разные ответы.
   function stat({ ico, label, value, delta, sub, fn, args }) {
-    const empty = value === null || value === undefined;
+    // Не число и не строка — это не значение, а объект или массив, и на
+    // экране он печатался как «[object Object]». Для владельца это не
+    // «нет данных», а поломка: плитка «Узлы» так показывала
+    // «[object Object],[object Object]». Считаем такое отсутствием данных.
+    const empty = value === null || value === undefined
+      || (typeof value !== 'string' && typeof value !== 'number');
     let d = '';
     if (!empty && delta !== null && delta !== undefined && isFinite(delta)) {
       d = `<span class="${delta >= 0 ? 'ui-up' : 'ui-down'}" title="к прошлому периоду той же длины">${delta >= 0 ? '▲' : '▼'} ${Math.abs(delta)}%</span>`;

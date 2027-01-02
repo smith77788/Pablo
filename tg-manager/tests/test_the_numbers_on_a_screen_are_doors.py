@@ -17,9 +17,11 @@
 """
 from __future__ import annotations
 
+import re
+
 import asyncio
 
-from tests.miniapp_source import api_function, js_function
+from tests.miniapp_source import api_function, api_source, js_function
 
 # ── Аудитория бота ──────────────────────────────────────────────────────────
 
@@ -56,6 +58,13 @@ def test_a_failed_audience_retries_the_load_not_the_open():
     assert "push('s-audience')" in js_function("openAudience")
 
 
+def _slice_template() -> str:
+    """Шаблон среза подписчиков одной строкой: он собирается конкатенацией."""
+    src = api_source()
+    i = src.index("_SUBS_SLICE = (")
+    return src[i:src.index("\n    )", i)]
+
+
 # ── Список подписчиков ──────────────────────────────────────────────────────
 
 
@@ -67,15 +76,36 @@ def test_a_subscriber_row_is_a_door():
 
 def test_the_tag_slice_asks_the_server():
     body = js_function("loadBotSubs")
-    assert "tag='+encodeURIComponent(BS_TAG)" in body, (
+    # Сверялись с именем глобала прямо в вызове, а экран снял срез в локальную
+    # переменную (`const tag = BS_TAG` — чтобы ответ не приписался чужому
+    # срезу при быстрой смене тега): измеритель объявил пропавшим то, что на
+    # месте и стало аккуратнее. Проверяем смысл: тег уезжает в запрос и из
+    # него берётся срез экрана.
+    # Сборка строки запроса уехала в общую `bsSliceQS(tag, needle)` — её делят
+    # список и выгрузка, чтобы срез был один. Измеритель держал прежнюю
+    # inline-форму и объявил пропавшим то, что стало аккуратнее (14.12.2026 —
+    # ровно класс «код переехал в одно место» из CLAUDE.md).
+    assert "bsSliceQS(tag, needle)" in body, (
         "срез по тегу фильтровался бы клиентом по одной странице из пятидесяти")
+    qs = js_function("bsSliceQS")
+    assert re.search(r"tag='\s*\+\s*encodeURIComponent\(", qs), (
+        "тег больше не уезжает в запрос — срез снял бы клиент по одной "
+        "странице из пятидесяти")
+    assert re.search(r"\btag\s*=\s*BS_TAG\b", body) or "BS_TAG" in body, (
+        "в запрос уезжает не тот тег, который показан на экране")
 
 
 def test_the_tag_slice_is_scoped_to_the_owners_bot():
     body = api_function("bot_subscribers")
     assert "_user_can_use_bot" in body, "срез по тегу без проверки владельца"
-    assert "user_tags" in body and "ut.tag=$2" in body
-    assert "EXISTS (SELECT 1 FROM user_tags" in body, (
+    # Сам срез уехал в общий шаблон `_SUBS_SLICE` (его делят список и счётчик,
+    # иначе число над списком отвечало бы на другой вопрос), а номера
+    # плейсхолдеров подставляет `_subs_slice`. Поэтому смотрим шаблон, а не
+    # текст обработчика (14.12.2026 — «код переехал в одно место»).
+    assert "_subs_slice(" in body, "обработчик больше не берёт общий срез"
+    slice_tpl = _slice_template()
+    assert "user_tags" in slice_tpl and "ut.tag=$TAG" in slice_tpl
+    assert "EXISTS (SELECT 1 FROM user_tags" in slice_tpl, (
         "срез через JOIN удвоил бы человека, у которого тег стоит дважды")
     assert body.count("_safe_fetch") == 1, (
         "две выборки на один ключ — и сторож контракта перестаёт его сверять "

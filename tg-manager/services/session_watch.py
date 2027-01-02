@@ -65,21 +65,26 @@ def drop_trusted(foreign: list[dict] | None, acc: dict) -> list[dict]:
     return [f for f in foreign if int(f.get("hash") or 0) not in trust]
 
 
-def _when(ts: int) -> str:
+def _when(ts: int, zone=None) -> str:
+    """Час входа в поясе владельца; без пояса — UTC с пометкой (owner_time)."""
     if not ts:
         return "дата неизвестна"
     try:
-        return datetime.fromtimestamp(int(ts), tz=timezone.utc).strftime("%d.%m.%Y %H:%M UTC")
+        at = datetime.fromtimestamp(int(ts), tz=timezone.utc)
+        if zone is None:
+            return at.strftime("%d.%m.%Y %H:%M UTC")
+        from services import owner_time as _ot
+        return _ot.fmt_local(at, zone) + " " + _ot.zone_hint(zone)
     except (TypeError, ValueError, OverflowError, OSError):
         return "дата неизвестна"
 
 
-def describe_session(s: dict) -> str:
+def describe_session(s: dict, zone=None) -> str:
     """Одна строка о сеансе — для человека, без внутренних полей."""
     what = " · ".join(x for x in (s.get("device"), s.get("app")) if x) or "неизвестное устройство"
     where = " · ".join(x for x in (s.get("country"), s.get("ip")) if x)
     out = what + (f" ({where})" if where else "")
-    return f"{out}, вход {_when(int(s.get('created') or 0))}"
+    return f"{out}, вход {_when(int(s.get('created') or 0), zone)}"
 
 
 def build_alert(account_id: int, new_count: int, total: int) -> str:
@@ -304,6 +309,11 @@ async def guard(pool, client, acc: dict, profile: dict, cfg, budget: dict) -> di
         except Exception as exc:
             log.warning("session_watch.guard: запасной ключ acc=%d: %s", acc_id, exc)
             out["reserve"] = "сбой при заведении ключа"
+        if out["reserve"] == "skip":
+            # Нет сохранённого пароля 2FA — молча, это не ошибка (см.
+            # ReserveKeyNeedsPasswordError). Попытка в бюджет прохода не идёт.
+            out["reserve"] = None
+            budget[("reserve", owner)] -= 1
     return out
 
 
@@ -331,8 +341,15 @@ async def _make_reserve(pool, client, acc: dict, profile: dict, owner: int, acc_
             pw = decrypt_token(enc) if enc else None
         except Exception as exc:
             log.warning("session_watch: пароль 2FA acc=%d не прочитан: %s", acc_id, exc)
+    if profile.get("twofa_on") is True and not pw:
+        # Пароль 2FA есть, а сохранённого нет: второй сеанс не войдёт. Не
+        # дёргаем Telegram входом-выходом на каждом обходе и не пишем
+        # владельцу — шаг просто не выполняется.
+        return "skip"
     try:
         sess, h = await am.mint_reserve_session(client, acc, pw)
+    except am.ReserveKeyNeedsPasswordError:
+        return "skip"
     except am.ReserveKeyError as exc:
         return str(exc)
     enc = encrypt_plaintext_token(sess)
@@ -360,8 +377,12 @@ def acc_label(acc: dict) -> str:
             else (acc.get("first_name") or acc.get("phone") or f"#{acc.get('id')}"))
 
 
-def build_guard_report(rows: list[tuple[str, dict]]) -> str | None:
-    """Одно сообщение владельцу за проход: что автозащита сделала. None — нечего."""
+def build_guard_report(rows: list[tuple[str, dict]], zone=None) -> str | None:
+    """Отчёт за проход: что автозащита сделала. None — нечего.
+
+    Уходит только в ленту мини-аппа (send_guard_report): всё здесь система
+    уже сделала сама, будить владельца в Telegram незачем.
+    """
     closed = [(lbl, r) for lbl, r in rows if r.get("closed")]
     twofa = [(lbl, r) for lbl, r in rows if r.get("twofa") == "set"]
     failed = [(lbl, r) for lbl, r in rows if r.get("twofa") not in (None, "set")]
@@ -374,7 +395,7 @@ def build_guard_report(rows: list[tuple[str, dict]]) -> str | None:
         n = sum(len(r["closed"]) for _l, r in closed)
         lines.append(f"Закрыто чужих сеансов: <b>{n}</b> на {len(closed)} акк.")
         for lbl, r in closed[:_MAX_LISTED]:
-            lines.append(f"• {html.escape(lbl)}: " + html.escape(describe_session(r["closed"][0]))
+            lines.append(f"• {html.escape(lbl)}: " + html.escape(describe_session(r["closed"][0], zone))
                          + (f" и ещё {len(r['closed']) - 1}" if len(r["closed"]) > 1 else ""))
         if len(closed) > _MAX_LISTED:
             lines.append(f"• …и ещё {len(closed) - _MAX_LISTED} акк.")
@@ -402,13 +423,17 @@ def build_guard_report(rows: list[tuple[str, dict]]) -> str | None:
 
 
 async def send_guard_report(pool, bot, owner_id: int, rows: list[tuple[str, dict]]) -> None:
-    text = build_guard_report(rows)
-    if not text or bot is None:
+    from services import owner_time as _ot
+    text = build_guard_report(rows, await _ot.owner_zone(pool, int(owner_id)))
+    if not text:
         return
     try:
         from database import db
+        # Только лента: сеансы закрыты, пароль и запасной ключ заведены —
+        # система сделала это сама, действий от владельца не нужно.
         await db.notify_if_enabled(pool, bot, int(owner_id), "restriction", text,
-                                   dedup_key=f"guard:{int(time.time())}")
+                                   dedup_key=f"guard:{int(time.time())}",
+                                   miniapp_feed_only=True)
     except Exception as exc:
         log.warning("session_watch: отчёт автозащиты owner=%s не ушёл: %s", owner_id, exc)
 
@@ -473,11 +498,13 @@ async def set_trust(pool, owner_id: int, account_id: int, h: int, on: bool) -> N
         log.warning("session_watch.set_trust acc=%s on=%s: %s", account_id, on, exc)
 
 
-_LOST_RU = {
-    "session_expired": "сессия отозвана",
-    "banned": "аккаунт заблокирован",
-    "deactivated": "аккаунт удалён",
-}
+# Подпись берём из словаря продукта (services/account_status.ru_label): свой
+# набор слов говорил «аккаунт заблокирован» там, где весь продукт говорит
+# «забанен», и владелец не мог понять, одно это состояние или разные.
+def _lost_ru(status: str) -> str:
+    from services import account_status
+
+    return account_status.ru_label(status)
 
 
 def build_lost_alert(label: str, status: str, foreign: int, twofa_saved: bool) -> str:
@@ -485,7 +512,7 @@ def build_lost_alert(label: str, status: str, foreign: int, twofa_saved: bool) -
         "🔴 <b>Аккаунт выпал из флота</b>",
         "",
         f"Аккаунт: <b>{html.escape(label)}</b>",
-        f"Что случилось: <b>{_LOST_RU.get(status, html.escape(status))}</b>",
+        f"Что случилось: <b>{html.escape(_lost_ru(status))}</b>",
     ]
     if foreign and status == "session_expired":
         lines += ["", f"⚠️ До этого на аккаунте были чужие сеансы ({foreign}) — "
@@ -633,9 +660,11 @@ async def revive_from_reserve(pool, acc: dict, bot=None) -> str:
     if bot is not None and acc.get("owner_id"):
         try:
             from database import db
+            # Только лента: аккаунт уже вернулся в работу сам.
             await db.notify_if_enabled(pool, bot, int(acc["owner_id"]), "restriction",
                                        build_revived_alert(acc_label(acc)),
-                                       dedup_key=f"revived:{acc_id}:{int(time.time())}")
+                                       dedup_key=f"revived:{acc_id}:{int(time.time())}",
+                                       miniapp_feed_only=True)
         except Exception as exc:
             log.warning("session_watch: сообщение о подъёме acc=%d: %s", acc_id, exc)
     return "revived"

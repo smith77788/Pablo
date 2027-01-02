@@ -56,11 +56,17 @@ _NOTIFICATIONS_SQL = """
 SELECT COUNT(*) FROM notification_feed WHERE owner_id = $1 AND read_at IS NULL
 """
 
+# Плановые ходы прогрева в чатах (S1): список операций сворачивает их в сводку
+# по сессиям, значок их тоже не считает — иначе «1 в работе» горел бы
+# при активной сессии всегда и вёл бы в пустой срез.
+NOT_WARMUP_TURN = (" AND NOT (op_type = 'chat_warmup'"
+                   " AND params @> '{\"scheduled\":true}'::jsonb)")
+
 # Операции в работе: их значок висит на «Разделах», где лежит экран операций.
 _OPERATIONS_SQL = """
 SELECT COUNT(*) FROM operation_queue
  WHERE owner_id = $1 AND status IN ('pending','running')
-"""
+""" + NOT_WARMUP_TURN
 
 _COUNTS: dict[str, str] = {
     "notifications": _NOTIFICATIONS_SQL,
@@ -79,6 +85,10 @@ SELECT id, COALESCE(NULLIF(label,''), op_type) AS label, op_type,
        started_at
   FROM operation_queue
  WHERE owner_id = $1 AND status = 'running'
+   -- Плановые прогоны фонового цикла (отлёжка фермы каждые 15 минут, прогрев)
+   -- владелец не запускал: плашка «идёт операция» над всеми экранами
+   -- показывает только то, что запустил он сам.
+   AND NOT (params @> '{"scheduled": true}'::jsonb)
  ORDER BY COALESCE(started_at, now()) DESC, id DESC
  LIMIT 1
 """

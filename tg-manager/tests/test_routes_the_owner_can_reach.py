@@ -25,7 +25,7 @@ import re
 import sys
 
 sys.path.insert(0, "tests")
-from miniapp_source import api_files, miniapp_source  # noqa: E402
+from miniapp_source import api_files, miniapp_source, module_files  # noqa: E402
 
 # Измерено 16.10.2026: было 63. Минус выгрузка операций — кнопка на экране
 # была, но собирала CSV из разметки вместо этой ручки. Только вниз.
@@ -71,7 +71,11 @@ from miniapp_source import api_files, miniapp_source  # noqa: E402
 # по-прежнему отвечает бот) и теперь без своей двери в мини-аппе. Она уже
 # внесена в _KNOWN_DOORLESS в test_every_route_has_a_door; здесь поднимаем
 # потолок под тот же осознанный случай.
-CEILING = 4
+# 23.12.2026: 4 -> 5 -> 4. Сводка ходов прогрева /api/miniapp/operations/warmup_sessions
+# получила дверь — сводную строку прогрева в списке операций
+# (mini_app/queue_notifications_view.js). Тем же коммитом измеритель читает
+# и ES-модули mini_app/*.js (облако и другие экраны живут там) — осталось 2.
+CEILING = 2
 
 _ROUTE = re.compile(
     r'app\.router\.add_(get|post|put|patch|delete)\(\s*"(/api/miniapp/[^"]+)"')
@@ -95,7 +99,9 @@ def _unreachable() -> list[str]:
     ручку достижимой — число ниже настоящего, и как потолок это честно: он
     стережёт рост, а не обещает полноту.
     """
-    ui = miniapp_source()
+    # ES-модули (mini_app/*.js через import()) — тоже экраны: сводная строка
+    # прогрева, отчёт о сбоях и другие куски живут там.
+    ui = miniapp_source() + "\n".join(p.read_text(encoding="utf-8") for p in module_files())
     bad = []
     for path, method, where in _routes():
         head = path.split("{")[0].rstrip("/")

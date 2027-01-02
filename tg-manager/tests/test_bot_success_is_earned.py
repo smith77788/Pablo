@@ -28,7 +28,7 @@ CASES = [
     ("bot/handlers/funnels.py", "cb_fn_step_delete"),
     ("bot/handlers/cluster_manager.py", "cb_cluster_delete"),
     ("bot/handlers/ecosystems.py", "cb_eco_members_clear_do"),
-    ("bot/handlers/accounts.py", "cb_del_dead_accounts_do"),
+    ("bot/handlers/accounts.py", "_execute_expired_cleanup"),
 ]
 
 _SUCCESS = re.compile(r"(✅|🗑)")
@@ -56,10 +56,19 @@ def _strings(node: ast.AST) -> list[str]:
     return out
 
 
+# Обработчик, чья запись вынесена в общую дверь: проверяем запись там.
+_WRITES_VIA: dict[str, tuple[str, str]] = {}
+
+
 def test_cases_still_write_to_the_database():
     """Если обработчик перестал писать в базу, проверка ниже потеряла смысл —
     ловим это прямо, а не тихо зеленеем."""
     for rel, name in CASES:
+        if name in _WRITES_VIA:
+            door_rel, door = _WRITES_VIA[name]
+            assert door in (ROOT / rel).read_text(encoding="utf-8"), (
+                f"{rel}:{name} больше не зовёт {door}")
+            rel, name = door_rel, door
         body = "\n".join(_strings(_func(rel, name)))
         assert _DML.search(body), f"{rel}:{name} больше не пишет в базу — проверьте, актуальна ли проверка"
 
