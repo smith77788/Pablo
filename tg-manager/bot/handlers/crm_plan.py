@@ -38,7 +38,8 @@ async def crm_morning_plan_toggle(callback: CallbackQuery, pool: asyncpg.Pool) -
         pass
 
 
-@router.callback_query(F.data.in_({"crmplan:nudgeoff", "crmplan:nudgeon"}))
+@router.callback_query(F.data.in_({"crmplan:nudgeoff", "crmplan:nudgeon"}) |
+                       F.data.startswith("crmplan:nudgeoff:"))
 async def crm_reply_nudge_toggle(callback: CallbackQuery, pool: asyncpg.Pool) -> None:
     """«Не напоминать» под напоминанием о ждущих клиентах (services/crm_reply_timer)."""
     from services.crm_reply_timer import set_enabled
