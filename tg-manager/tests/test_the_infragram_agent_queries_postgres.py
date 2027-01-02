@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import os
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -32,6 +32,19 @@ class _Bot:
     async def send_message(self, chat_id, text, **kw):
         self.sent.append((chat_id, text, kw))
 
+
+
+def _silent_since(now: datetime, *, hours: int) -> datetime:
+    """Время последнего сообщения клиента, молчащего `hours` часов по ОБОИМ часам.
+
+    followup_sweep отбирает диалоги по часам базы (`now()`), а шаг дожима
+    считает по переданному `now` (здесь — 10:00 UTC сегодняшнего дня, чтобы
+    окно дожима было открыто). Отсчёт от `now() - interval` делал тест
+    зависимым от времени прогона: после ~16:00 UTC «30 часов по базе»
+    становились меньше суток по переданному `now`, и дожим честно не уходил.
+    Берём более раннюю из двух точек — молчание не меньше `hours` по обоим.
+    """
+    return min(datetime.now(timezone.utc), now) - timedelta(hours=hours)
 
 def test_followup_report_and_watchdog_on_real_schema(monkeypatch):
     import asyncpg
@@ -61,8 +74,8 @@ def test_followup_report_and_watchdog_on_real_schema(monkeypatch):
             shop = await pa.main_shop(pool)
             await pool.execute(
                 "INSERT INTO bot_sales_dialogs(bot_id, customer_chat_id, owner_id, persona_id, "
-                "msg_count, last_at) VALUES($1,$2,$3,$4,3, now() - interval '50 hours')",
-                shop["bot_id"], _CLIENT, _OWNER, boot["persona"])
+                "msg_count, last_at) VALUES($1,$2,$3,$4,3, $5)",
+                shop["bot_id"], _CLIENT, _OWNER, boot["persona"], _silent_since(now, hours=50))
             # Покупатель чужого магазина в главном боте — не наш новичок.
             from services.sales_points import SHOP_BASE
             await pool.execute(
@@ -133,8 +146,8 @@ def test_waiting_dialogs_do_not_starve_new_ones(monkeypatch):
                 "VALUES($1, 1, 'a', $2, now() - interval '2 hours')", old_id, waiting)
             await pool.execute(
                 "INSERT INTO bot_sales_dialogs(bot_id, customer_chat_id, owner_id, persona_id, "
-                "msg_count, last_at) VALUES($1,$2,$3,$4,3, now() - interval '30 hours')",
-                shop["bot_id"], fresh, _OWNER, boot["persona"])
+                "msg_count, last_at) VALUES($1,$2,$3,$4,3, $5)",
+                shop["bot_id"], fresh, _OWNER, boot["persona"], _silent_since(now, hours=30))
             sent = await pa.followup_sweep(pool, bot, now=now)
         finally:
             await pool.execute("DELETE FROM bot_sales_dialogs WHERE owner_id=$1", _OWNER)

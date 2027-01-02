@@ -831,5 +831,5 @@ class TemplateCb(CallbackData, prefix="tpl"):
 class PlatformSalesCb(CallbackData, prefix="psl"):
     """Продажа подписки Infragram менеджером продаж администратора платформы."""
 
-    action: str      # tiers
+    action: str      # tiers | exam
     pid: int = 0

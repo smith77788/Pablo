@@ -241,7 +241,31 @@ async def _admin_channel(pool, owner: int, username: str) -> dict | None:
     return dict(row) if row else None
 
 
-async def bootstrap(pool) -> dict:
+async def _connect_channel_via_bot(pool, bot, owner: int, username: str) -> dict | None:
+    """Канал платформы, где главный бот уже админ с правом публикации, а записи
+    о канале у администраторов нет: событие о назначении бота пропущено или бота
+    добавил другой аккаунт. Спрашиваем Telegram сами и подключаем канал владельцу
+    агента. None — бот в канале не админ или Telegram не ответил."""
+    if bot is None:
+        return None
+    try:
+        chat = await bot.get_chat("@" + username)
+        me = await bot.get_me()
+        member = await bot.get_chat_member(chat.id, me.id)
+    except Exception:
+        log.info("platform_agent: Telegram не показал канал @%s", username, exc_info=True)
+        return None
+    kind = getattr(chat.type, "value", chat.type)
+    status = getattr(member.status, "value", member.status)
+    if kind != "channel" or status != "administrator" or not getattr(member, "can_post_messages", False):
+        return None
+    from services import va_bot_door
+    await va_bot_door.connect(pool, owner, int(chat.id), chat.title or "", chat.username or username)
+    log.info("platform_agent: канал @%s подключён по данным Telegram", username)
+    return await _admin_channel(pool, owner, username)
+
+
+async def bootstrap(pool, bot=None) -> dict:
     """Довести настройку агента до готовности. Идемпотентно: сделанное не трогает.
 
     Возвращает {"persona": id|None, "shop": bool, "channel": str, "problems": [...]}."""
@@ -277,9 +301,12 @@ async def bootstrap(pool) -> dict:
     if username:
         ch = await _admin_channel(pool, owner, username)
         if not ch:
+            ch = await _connect_channel_via_bot(pool, bot, owner, username)
+        if not ch:
+            bot_u = await pacq.main_bot_username()
             out["problems"].append(
-                f"канал @{username} не подключён к Infragram ни у одного администратора: "
-                f"добавьте его в «Каналы» и сделайте этого бота админом канала")
+                f"@{bot_u or 'главный бот'} не админ канала @{username} с правом публиковать "
+                f"сообщения: дайте ему это право в настройках канала")
         else:
             ch_owner = int(ch["owner_id"])
             admin = await channel_admin.get_admin(pool, ch_owner, int(ch["channel_id"]))
@@ -487,6 +514,9 @@ def render_report(data: dict) -> str:
     if data.get("ads"):
         lines.append("")
         lines.append(html.escape(data["ads"]))
+    if data.get("exam"):
+        lines.append("")
+        lines.append(html.escape(data["exam"]))
     if data.get("advice"):
         lines.append("")
         lines.append("💡 " + html.escape(data["advice"]))
@@ -595,6 +625,8 @@ async def collect_report(pool, now: datetime) -> dict:
     data["lifecycle"] = await lifecycle(pool, end - timedelta(days=7), end)
     from services import ad_budget
     data["ads"] = ad_budget.report_line(ad_budget.monthly_cap(), await ad_budget.used(pool))
+    from services import platform_sales_exam
+    data["exam"] = platform_sales_exam.render_line(await platform_sales_exam.last_run(pool))
     data["advice"] = advice(data)
     return data
 
@@ -731,13 +763,15 @@ async def tick(pool, bot) -> dict:
     out: dict = {}
     if not enabled():
         return out
-    from services import platform_instagram, referral_offer
-    for name, step in (("bootstrap", lambda: bootstrap(pool)),
+    from services import platform_instagram, platform_sales_exam, referral_offer
+    for name, step in (("bootstrap", lambda: bootstrap(pool, bot)),
                        ("instagram", lambda: platform_instagram.tick(pool, bot)),
                        ("referral", lambda: referral_offer.run_once(pool, bot)),
                        ("followups", lambda: followup_sweep(pool, bot)),
                        ("report", lambda: maybe_report(pool, bot)),
-                       ("watchdog", lambda: watchdog(pool, bot))):
+                       ("watchdog", lambda: watchdog(pool, bot)),
+                       # Последним: десяток ответов модели не задерживает остальное.
+                       ("exam", lambda: platform_sales_exam.maybe_run(pool))):
         try:
             out[name] = await step()
         except Exception:

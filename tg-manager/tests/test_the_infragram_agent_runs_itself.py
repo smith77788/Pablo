@@ -199,3 +199,57 @@ def test_advice_leads_with_the_weakest_step_of_the_week():
 def test_admin_ids_are_read_in_order(monkeypatch):
     monkeypatch.setenv("ADMIN_IDS", "5, x, 9 ,")
     assert pa.admin_ids() == [5, 9]
+
+
+# ── канал платформы подключается сам ──────────────────────────────────────────
+
+class _TgBot:
+    def __init__(self, status="administrator", can_post=True, fail=False):
+        self.status, self.can_post, self.fail = status, can_post, fail
+
+    async def get_chat(self, ref):
+        if self.fail:
+            raise RuntimeError("chat not found")
+        from types import SimpleNamespace
+        return SimpleNamespace(id=-1001234, type="channel", title="Infragram", username="Infragram_Info")
+
+    async def get_me(self):
+        from types import SimpleNamespace
+        return SimpleNamespace(id=42)
+
+    async def get_chat_member(self, chat_id, user_id):
+        from types import SimpleNamespace
+        return SimpleNamespace(status=self.status, can_post_messages=self.can_post)
+
+
+def test_the_agent_connects_its_channel_when_the_bot_is_already_admin(monkeypatch):
+    # Прод 02.01.2027: бот стоял админом канала, а записи о канале не было —
+    # агент каждые 10 минут писал «канал не подключён» и не публиковал.
+    from services import va_bot_door
+    connected = []
+
+    async def _connect(pool, owner, chat_id, title, username):
+        connected.append((owner, chat_id, username))
+        return 1234
+
+    async def _found(pool, owner, username):
+        return {"owner_id": owner, "channel_id": 1234} if connected else None
+
+    monkeypatch.setattr(va_bot_door, "connect", _connect)
+    monkeypatch.setattr(pa, "_admin_channel", _found)
+    ch = asyncio.run(pa._connect_channel_via_bot(None, _TgBot(), 7, "Infragram_Info"))
+    assert ch == {"owner_id": 7, "channel_id": 1234}
+    assert connected == [(7, -1001234, "Infragram_Info")]
+
+
+def test_no_connection_without_the_right_to_post(monkeypatch):
+    from services import va_bot_door
+
+    async def _never(*a, **kw):
+        raise AssertionError("канал без права публикации не подключаем")
+
+    monkeypatch.setattr(va_bot_door, "connect", _never)
+    assert asyncio.run(pa._connect_channel_via_bot(None, _TgBot(can_post=False), 7, "x")) is None
+    assert asyncio.run(pa._connect_channel_via_bot(None, _TgBot(status="member"), 7, "x")) is None
+    assert asyncio.run(pa._connect_channel_via_bot(None, _TgBot(fail=True), 7, "x")) is None
+    assert asyncio.run(pa._connect_channel_via_bot(None, None, 7, "x")) is None
