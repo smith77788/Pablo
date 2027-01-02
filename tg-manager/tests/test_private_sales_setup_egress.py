@@ -5,6 +5,16 @@ import pytest
 
 from services import ai_gateway, sales_setup, sales_source, sales_curator
 
+
+@pytest.fixture(autouse=True)
+def _owner_keeps_dialogs_local(monkeypatch):
+    """Эти проверки — про режим, где владелец держит диалоги локально
+    (ai_gateway.DIALOG_AI_EXTERNAL = False). С 01.01.2027 по решению владельца
+    он выключен, но режим остаётся и должен работать как раньше."""
+    from services import ai_gateway as _gw
+    monkeypatch.setattr(_gw, "DIALOG_AI_EXTERNAL", False)
+
+
 PRIVATE = "SYNTHETIC_PRIVATE_OWNER_DESCRIPTION " * 3
 
 

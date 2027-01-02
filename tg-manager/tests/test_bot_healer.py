@@ -86,7 +86,10 @@ def _run_with_api(pool, api):
         real.get_webhook_info, real.delete_webhook = saved
 
 
-def test_bot_with_stuck_webhook_is_healed():
+def test_bot_with_stuck_webhook_is_healed(monkeypatch):
+    # This case represents a managed bot, not the synthetic primary identity
+    # from conftest. Primary transport is covered by its own regression tests.
+    monkeypatch.setenv("MANAGER_BOT_TOKEN", "9917712:synthetic-primary")
     pool = _Pool([_row(1)])
     api = _FakeApi("https://leftover.example/hook")
     healed = _run_with_api(pool, api)

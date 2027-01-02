@@ -94,6 +94,11 @@ async def _call(
     Respects Telegram's retry_after header on 429 responses.
     api_base — другой шлюз Bot API (бета), иначе обычный api.telegram.org.
     """
+    if method in {"getUpdates", "setWebhook", "deleteWebhook"}:
+        from services.platform_bot_transport import is_platform_bot_token
+        if is_platform_bot_token(token):
+            return {"ok": False, "error_code": 403, "platform_transport": True,
+                    "description": "Primary bot transport is reserved"}
     url = api_url(token, method, api_base)
     payload = {k: v for k, v in params.items() if v is not None}
     last_error = None
@@ -524,6 +529,8 @@ def _updates_conflict(data: dict) -> str | None:
     """
     if data.get("ok"):
         return None
+    if data.get("platform_transport"):
+        return "Обновления системного бота принимает основной диспетчер."
     desc = str(data.get("description") or "").lower()
     if data.get("error_code") == 409 or "webhook is active" in desc:
         return ("У этого бота включён вебхук — Telegram не отдаёт обновления "
