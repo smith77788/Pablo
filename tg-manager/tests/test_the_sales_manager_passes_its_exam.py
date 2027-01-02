@@ -95,3 +95,26 @@ def test_the_agent_sits_the_exam_itself():
     from services import platform_agent as pa
     assert "platform_sales_exam.maybe_run" in inspect.getsource(pa.tick)
     assert "platform_sales_exam" in inspect.getsource(pa.collect_report)
+
+
+def test_model_answers_name_prices_and_end_with_a_question():
+    # Экзамен 02.01.2027, 9 из 13: цены не назывались, следующего шага не было.
+    from services import platform_agent as pa
+    from services import tiers
+    shots = pa.sales_examples()
+    assert len(shots) >= 3
+    price_reply = shots[0][1]
+    for t in tiers.TIERS:
+        assert f"{tiers.price_usd(t)} $" in price_reply
+    for user_msg, reply in shots:
+        assert reply.rstrip().endswith("?"), reply
+        assert "%" not in reply                    # скидки без процентов: их проверяет охрана цен
+    # Образцы не повторяют слова экзамена: проверяем правило, а не заученный ответ.
+    exam_texts = {c["text"] for c in exam.CASES}
+    assert not {u for u, _ in shots} & exam_texts
+
+
+def test_a_changed_example_changes_the_prompt_print():
+    base = exam.prompt_print(PERSONA, [])
+    with_shot = exam.prompt_print(PERSONA, [], [{"user_msg": "Цены?", "assistant_msg": "9 $?", "ord": 0}])
+    assert base != with_shot

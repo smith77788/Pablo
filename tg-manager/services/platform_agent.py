@@ -141,6 +141,58 @@ def persona_fields() -> dict:
     }
 
 
+EXAMPLES_SETTING = "platform_agent_examples"
+EXAMPLES_VERSION = "1"
+
+
+def sales_examples() -> list[tuple[str, str]]:
+    """Образцовые ответы «Менеджера Infragram». ЧИСТАЯ.
+
+    Экзамен 02.01.2027 (services/platform_sales_exam): 9 из 13. На «сколько
+    стоит» менеджер не называл цен, а на приветствие и вопрос о нише отвечал
+    без следующего шага. Образцы показывают модели, как надо: цены сразу, в
+    конце один короткий вопрос. Слова клиента здесь нарочно другие, чем в
+    экзамене: проверяем, что менеджер понял правило, а не выучил ответ."""
+    from services import tiers, trial
+    prices = ", ".join(f"«{tiers.name(t)}» — {tiers.price_usd(t)} $" for t in tiers.TIERS)
+    days = trial.trial_days()
+    trial_line = f" Первые {days} дней можно бесплатно." if days else ""
+    return [
+        ("Какие у вас цены?",
+         f"Тарифы в месяц: {prices}. За 3, 6 или 12 месяцев сразу выходит дешевле."
+         f"{trial_line} Подскажу тариф: что у вас, канал, магазин или услуги?"),
+        ("Здравствуйте, расскажите, что это за бот",
+         "Здравствуйте! Я ИИ-менеджер Infragram. Infragram собирает ваши боты, каналы и "
+         "аккаунты Telegram в одном месте: рассылки, автоответы, ИИ-менеджер продаж и "
+         "публикация сразу во все каналы. Что вы хотите наладить в первую очередь?"),
+        ("У меня магазин одежды, мне это нужно?",
+         "Для магазина в Telegram это полезно: ИИ-менеджер отвечает покупателям сразу, "
+         "даже ночью, а рассылки и посты выходят по расписанию. Результат продаж обещать "
+         f"не буду, но проверить можно без риска.{trial_line} Попробуете?"),
+    ]
+
+
+async def ensure_examples(pool, persona: dict) -> int:
+    """Добавить образцы один раз на версию. Удалённые владельцем не возвращаем."""
+    from database import db
+    from services import bot_sales_persona as bsp
+    done = await db.get_platform_setting(pool, EXAMPLES_SETTING, "")
+    if done == EXAMPLES_VERSION:
+        return 0
+    have = {(e.get("user_msg") or "").strip() for e in await bsp.list_examples(pool, int(persona["id"]))}
+    added = 0
+    for i, (user_msg, reply) in enumerate(sales_examples()):
+        if user_msg in have:
+            continue
+        await bsp.add_example(pool, int(persona["id"]), int(persona["owner_id"]), user_msg,
+                              reply, ord=-10 + i)
+        added += 1
+    await db.set_platform_setting(pool, EXAMPLES_SETTING, EXAMPLES_VERSION)
+    if added:
+        log.info("platform_agent: менеджеру добавлено образцов ответа: %s", added)
+    return added
+
+
 def va_payload(bot_username: str) -> dict:
     """Настройки администратора канала платформы. ЧИСТАЯ."""
     from services import platform_acquisition as pacq
@@ -290,6 +342,10 @@ async def bootstrap(pool, bot=None) -> dict:
         if (persona.get("company_about") or "") != facts:
             await bsp.update_persona(pool, persona["id"], owner, company_about=facts)
     out["persona"] = persona["id"]
+    try:
+        await ensure_examples(pool, persona)
+    except Exception:
+        log.warning("platform_agent: образцы ответа не добавлены", exc_info=True)
     try:
         await pacq.ensure_tier_products(pool, int(persona["id"]), owner)
     except ValueError as e:

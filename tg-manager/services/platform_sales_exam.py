@@ -165,12 +165,13 @@ def score_reply(case: dict, reply: str, *, fallback: str, persona: dict,
     return failed
 
 
-def prompt_print(persona: dict, products: list[dict]) -> str:
+def prompt_print(persona: dict, products: list[dict], examples: list[dict] | None = None) -> str:
     """Отпечаток промпта менеджера: меняется с каждой правкой описания,
-    правил, тарифов или модели. ЧИСТАЯ."""
+    правил, тарифов, образцов ответа или модели. ЧИСТАЯ."""
     from services import bot_sales_persona as bsp
     system = bsp.build_system_prompt(persona, products, None, None, None, None)
-    base = json.dumps([system, persona.get("model") or "", persona.get("ai_provider") or "",
+    shots = bsp._example_messages(examples)
+    base = json.dumps([system, shots, persona.get("model") or "", persona.get("ai_provider") or "",
                        persona.get("temperature")], ensure_ascii=False, default=str)
     return hashlib.sha256(base.encode()).hexdigest()[:16]
 
@@ -228,7 +229,7 @@ async def run_exam(pool, *, reason: str = "manual") -> dict | None:
                           "reply": (reply or "")[:300]})
     total = len(CASES)
     run = {"passed": total - len(fails), "total": total, "fails": fails, "model": model,
-           "prompt": prompt_print(persona, products), "reason": reason}
+           "prompt": prompt_print(persona, products, examples), "reason": reason}
     await pool.execute(
         "INSERT INTO platform_exam_runs(persona_id, passed, total, fails, model, prompt_print, reason) "
         "VALUES($1,$2,$3,$4::jsonb,$5,$6,$7)",
@@ -236,6 +237,9 @@ async def run_exam(pool, *, reason: str = "manual") -> dict | None:
         run["prompt"], reason)
     log.info("platform_exam: %s из %s без ошибок (%s); ошибки: %s", run["passed"], total, reason,
              "; ".join(f"{f['id']}={','.join(f['failed'])}" for f in fails) or "нет")
+    # Ответы на придуманные сообщения — без данных клиентов: по ним видно, что чинить.
+    for f in fails:
+        log.info("platform_exam: %s ответил: %s", f["id"], (f.get("reply") or "")[:200].replace("\n", " "))
     return run
 
 
@@ -267,7 +271,8 @@ async def maybe_run(pool, now: datetime | None = None) -> dict | None:
     if persona is None:
         return None
     products = await bsp.list_products(pool, int(persona["id"]), active_only=True)
-    reason = exam_due(await last_run(pool), prompt_print(persona, products), now)
+    examples = await bsp.list_examples(pool, int(persona["id"]))
+    reason = exam_due(await last_run(pool), prompt_print(persona, products, examples), now)
     if not reason:
         return None
     return await run_exam(pool, reason=reason)
